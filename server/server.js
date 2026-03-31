@@ -188,4 +188,11 @@ process.on('SIGINT', () => {
   });
 });
 
+// Vercel Serverless Configuration: Disable default body parser to allow multer to handle multipart/form-data uploads
+export const config = {
+  api: {
+    bodyParser: false,
+  },
+};
+
 export default app;
