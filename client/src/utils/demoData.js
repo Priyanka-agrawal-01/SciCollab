@@ -1,165 +1,74 @@
-// Demo data for frontend-only presentation mode
+// Sample sessions for the public demo. They run entirely in the browser: no account, no server, nothing saved.
+// Keep this file free of three.js imports; the models are built in demoModels.js.
 
-export const demoUser = {
-  _id: 'demo123',
-  name: 'Demo User',
-  email: 'demo@scicollab.com',
-  role: 'user',
-  createdAt: new Date('2024-01-01')
-};
+export const isDemoSession = (sessionId) => typeof sessionId === 'string' && sessionId.startsWith('demo-');
 
-export const demoToken = 'demo-jwt-token-for-presentation';
+export const demoUser = { _id: 'demo-you', name: 'You' };
+const maya = { _id: 'demo-maya', name: 'Maya (sample)' };
+const arjun = { _id: 'demo-arjun', name: 'Arjun (sample)' };
 
-export const demoFiles = [
-  {
-    _id: 'file1',
-    filename: 'brain-scan.glb',
-    originalName: 'brain_scan_model.glb',
-    size: 5242880, // 5MB
-    uploadedBy: demoUser._id,
-    uploadDate: new Date('2024-01-15'),
-    contentType: 'model/gltf-binary'
-  },
-  {
-    _id: 'file2',
-    filename: 'molecular-structure.gltf',
-    originalName: 'protein_molecule.gltf',
-    size: 2097152, // 2MB
-    uploadedBy: demoUser._id,
-    uploadDate: new Date('2024-01-20'),
-    contentType: 'model/gltf+json'
-  },
-  {
-    _id: 'file3',
-    filename: 'heart-model.obj',
-    originalName: 'human_heart_3d.obj',
-    size: 8388608, // 8MB
-    uploadedBy: demoUser._id,
-    uploadDate: new Date('2024-01-25'),
-    contentType: 'model/obj'
-  }
-];
+const minutesAgo = (minutes) => new Date(Date.now() - minutes * 60 * 1000).toISOString();
+
+const createSession = ({ id, name, summary, people, annotations, chat, notes }) => ({
+  _id: id,
+  name,
+  summary,
+  owner: demoUser,
+  participants: [
+    { userId: demoUser, role: 'owner' },
+    ...people.map(([user, role]) => ({ userId: user, role }))
+  ],
+  shapes: [],
+  drawings: [],
+  annotations: annotations.map(([user, coords, color, text], i) => ({
+    _id: `${id}-annotation-${i}`, userId: user, coords, color, text, createdAt: minutesAgo(50 - i * 5)
+  })),
+  chat: chat.map(([user, message], i) => ({
+    messageId: `${id}-chat-${i}`, userId: user._id, user, message, timestamp: minutesAgo(40 - i * 4)
+  })),
+  notes: notes.map(([user, content], i) => ({
+    _id: `${id}-note-${i}`, userId: user, content, createdAt: minutesAgo(30), updatedAt: minutesAgo(30)
+  }))
+});
 
 export const demoSessions = [
-  {
-    _id: 'session1',
-    name: 'Brain Scan Analysis',
-    fileId: 'file1',
-    fileName: 'brain-scan.glb',
-    owner: demoUser._id,
-    ownerName: demoUser.name,
-    participants: [
-      { userId: demoUser._id, userName: demoUser.name, role: 'owner' },
-      { userId: 'user2', userName: 'Dr. Sarah Johnson', role: 'editor' },
-      { userId: 'user3', userName: 'Prof. Michael Chen', role: 'viewer' }
+  createSession({
+    id: 'demo-c60',
+    name: 'Carbon-60 molecule',
+    summary: '60 atoms and 90 bonds in a football-shaped cage',
+    people: [[maya, 'editor'], [arjun, 'viewer']],
+    annotations: [
+      [maya, { x: 0, y: 0.552, z: 2.682 }, '#ef4444', 'One of 60 carbon atoms. Each one bonds to three neighbours.'],
+      [arjun, { x: 0, y: -0.552, z: -2.682 }, '#10b981', 'The cage has 12 pentagons and 20 hexagons.']
     ],
-    isPublic: false,
-    createdAt: new Date('2024-01-15'),
-    lastActive: new Date()
-  },
-  {
-    _id: 'session2',
-    name: 'Molecular Structure Review',
-    fileId: 'file2',
-    fileName: 'molecular-structure.gltf',
-    owner: demoUser._id,
-    ownerName: demoUser.name,
-    participants: [
-      { userId: demoUser._id, userName: demoUser.name, role: 'owner' },
-      { userId: 'user4', userName: 'Dr. Emily Watson', role: 'editor' }
+    chat: [
+      [maya, 'I marked one of the atoms. Try the distance tool between two neighbours.'],
+      [arjun, 'Nice, all the bonds come out the same length in this model.']
     ],
-    isPublic: true,
-    createdAt: new Date('2024-01-20'),
-    lastActive: new Date()
-  }
+    notes: [[maya, 'Things to try:\n- Measure a bond\n- Add a sphere inside the cage\n- Lower the opacity in Materials']]
+  }),
+  createSession({
+    id: 'demo-dna',
+    name: 'DNA double helix',
+    summary: 'Two strands joined by coloured base pairs',
+    people: [[arjun, 'editor']],
+    annotations: [
+      [arjun, { x: 1, y: 0, z: 0 }, '#f59e0b', 'The strand makes a full turn about every 10 base pairs.']
+    ],
+    chat: [[arjun, 'Colours show the base pairs: A with T, and G with C.']],
+    notes: [[arjun, 'Simplified model: spheres are the backbone, rods are the base pairs.']]
+  }),
+  createSession({
+    id: 'demo-waves',
+    name: 'Wave interference surface',
+    summary: 'Two ripple sources, coloured by height',
+    people: [[maya, 'viewer']],
+    annotations: [
+      [maya, { x: 0, y: 0.62, z: 0 }, '#ef4444', 'Halfway between the sources, both waves arrive in step.']
+    ],
+    chat: [[maya, 'Look along the middle line: the peaks add up there.']],
+    notes: []
+  })
 ];
 
-export const demoAnnotations = [
-  {
-    _id: 'anno1',
-    sessionId: 'session1',
-    userId: demoUser._id,
-    userName: demoUser.name,
-    position: { x: 0.5, y: 1.2, z: 0.3 },
-    text: 'Frontal lobe region - shows normal activity',
-    color: '#3b82f6',
-    createdAt: new Date('2024-01-15T10:30:00')
-  },
-  {
-    _id: 'anno2',
-    sessionId: 'session1',
-    userId: 'user2',
-    userName: 'Dr. Sarah Johnson',
-    position: { x: -0.8, y: 0.9, z: 0.5 },
-    text: 'Temporal lobe - requires further analysis',
-    color: '#ef4444',
-    createdAt: new Date('2024-01-15T11:15:00')
-  },
-  {
-    _id: 'anno3',
-    sessionId: 'session1',
-    userId: 'user3',
-    userName: 'Prof. Michael Chen',
-    position: { x: 0.2, y: 0.5, z: -0.9 },
-    text: 'Cerebellum structure appears normal',
-    color: '#10b981',
-    createdAt: new Date('2024-01-15T14:20:00')
-  }
-];
-
-export const demoChatMessages = [
-  {
-    _id: 'msg1',
-    sessionId: 'session1',
-    userId: demoUser._id,
-    userName: demoUser.name,
-    message: 'Welcome everyone! Let\'s review the brain scan together.',
-    timestamp: new Date('2024-01-15T10:00:00')
-  },
-  {
-    _id: 'msg2',
-    sessionId: 'session1',
-    userId: 'user2',
-    userName: 'Dr. Sarah Johnson',
-    message: 'Thanks for sharing. I\'ve added some annotations on the temporal lobe.',
-    timestamp: new Date('2024-01-15T11:20:00')
-  },
-  {
-    _id: 'msg3',
-    sessionId: 'session1',
-    userId: 'user3',
-    userName: 'Prof. Michael Chen',
-    message: 'The cerebellum structure looks good. Shall we schedule a follow-up?',
-    timestamp: new Date('2024-01-15T14:25:00')
-  },
-  {
-    _id: 'msg4',
-    sessionId: 'session1',
-    userId: demoUser._id,
-    userName: demoUser.name,
-    message: 'Great observations everyone. I\'ll send out a meeting invite.',
-    timestamp: new Date('2024-01-15T15:00:00')
-  }
-];
-
-export const demoCamera = {
-  position: { x: 3, y: 2, z: 5 },
-  target: { x: 0, y: 0, z: 0 }
-};
-
-// Enable demo mode
-export const isDemoMode = () => {
-  return localStorage.getItem('demoMode') === 'true';
-};
-
-export const enableDemoMode = () => {
-  localStorage.setItem('demoMode', 'true');
-  localStorage.setItem('token', demoToken);
-  localStorage.setItem('user', JSON.stringify(demoUser));
-};
-
-export const disableDemoMode = () => {
-  localStorage.removeItem('demoMode');
-  localStorage.removeItem('token');
-  localStorage.removeItem('user');
-};
+export const getDemoSession = (sessionId) => demoSessions.find((session) => session._id === sessionId);

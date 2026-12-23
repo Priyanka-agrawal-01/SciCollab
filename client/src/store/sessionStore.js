@@ -1,30 +1,31 @@
 import { create } from 'zustand';
 
-const useSessionStore = create((set, get) => ({
+const useSessionStore = create((set) => ({
   // Current session data
   currentSession: null,
   annotations: [],
-  participants: [],
   activeUsers: [],
   chatMessages: [],
   
-  // Camera state
-  cameraState: null,
-  
   // UI state
   isConnected: false,
-  isLoading: false,
-  error: null,
 
   // Set current session
   setCurrentSession: (session) => set({ currentSession: session }),
+
+  // Merge the changes returned by `update(currentSession)` into the current session
+  updateCurrentSession: (update) => set((state) => (
+    state.currentSession
+      ? { currentSession: { ...state.currentSession, ...update(state.currentSession) } }
+      : {}
+  )),
 
   // Set annotations
   setAnnotations: (annotations) => set({ annotations }),
 
   // Add annotation
   addAnnotation: (annotation) => set((state) => ({
-    annotations: [...state.annotations, annotation]
+    annotations: [...state.annotations.filter(a => a._id !== annotation._id), annotation]
   })),
 
   // Update annotation
@@ -37,19 +38,6 @@ const useSessionStore = create((set, get) => ({
   // Remove annotation
   removeAnnotation: (annotationId) => set((state) => ({
     annotations: state.annotations.filter(a => a._id !== annotationId)
-  })),
-
-  // Set participants
-  setParticipants: (participants) => set({ participants }),
-
-  // Add participant
-  addParticipant: (participant) => set((state) => ({
-    participants: [...state.participants, participant]
-  })),
-
-  // Remove participant
-  removeParticipant: (userId) => set((state) => ({
-    participants: state.participants.filter(p => p.userId !== userId)
   })),
 
   // Set active users
@@ -67,37 +55,21 @@ const useSessionStore = create((set, get) => ({
 
   // Add chat message
   addChatMessage: (message) => set((state) => ({
-    chatMessages: [...state.chatMessages, message]
+    chatMessages: state.chatMessages.some(m => m.messageId === message.messageId)
+      ? state.chatMessages
+      : [...state.chatMessages, message]
   })),
-
-  // Clear chat messages
-  clearChatMessages: () => set({ chatMessages: [] }),
-
-  // Set camera state
-  setCameraState: (cameraState) => set({ cameraState }),
 
   // Set connection status
   setConnected: (isConnected) => set({ isConnected }),
-
-  // Set loading
-  setLoading: (isLoading) => set({ isLoading }),
-
-  // Set error
-  setError: (error) => set({ error }),
-
-  // Clear error
-  clearError: () => set({ error: null }),
 
   // Reset session
   resetSession: () => set({
     currentSession: null,
     annotations: [],
-    participants: [],
     activeUsers: [],
     chatMessages: [],
-    cameraState: null,
-    isConnected: false,
-    error: null
+    isConnected: false
   })
 }));
 

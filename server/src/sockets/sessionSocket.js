@@ -4,6 +4,29 @@ import Annotation from '../models/Annotation.js';
 import User from '../models/User.js';
 import socketManager from '../managers/socketManager.js';
 import crypto from 'crypto';
+import mongoose from 'mongoose';
+
+const MAX_CHAT_LENGTH = 2000;
+const MAX_ANNOTATION_LENGTH = 1000;
+
+// Ids come from the browser: accept only real id strings, never objects that could act as query operators
+const isId = (value) => typeof value === 'string' && mongoose.isValidObjectId(value);
+
+// What other people in the session may see about someone
+const publicUser = (user) => ({ _id: user._id, name: user.name });
+
+// { x, y, z } with real numbers, or null; a malformed point would crash the other viewers
+const cleanPoint = (point) => (
+  point && ['x', 'y', 'z'].every(axis => Number.isFinite(point[axis]))
+    ? { x: point.x, y: point.y, z: point.z }
+    : null
+);
+
+const cleanCamera = (camera) => {
+  const position = cleanPoint(camera?.position);
+  const target = cleanPoint(camera?.target);
+  return position && target ? { position, target } : null;
+};
 
 /**
  * Verify socket JWT token
@@ -47,16 +70,39 @@ export const initializeSocketHandlers = (io) => {
   });
 
   io.on('connection', (socket) => {
-    console.log(`User connected: ${socket.userId}`);
+    // Leave the live session; others are only told when the person's last tab is gone
+    const leaveCurrentSession = () => {
+      const sessionId = socket.currentSessionId;
+      if (!sessionId) return;
+      socket.currentSessionId = null;
+      socket.leave(sessionId);
+
+      if (socketManager.leaveSession(sessionId, socket.userId, socket.id)) {
+        io.to(sessionId).emit('userLeft', {
+          userId: socket.userId,
+          user: publicUser(socket.user),
+          timestamp: Date.now()
+        });
+      }
+    };
 
     /**
      * Join session room
      */
     socket.on('joinSession', async (data) => {
       try {
-        const { sessionId } = data;
+        const sessionId = data?.sessionId;
 
-        // Validate session
+        if (!isId(sessionId)) {
+          socket.emit('error', { message: 'Session not found' });
+          return;
+        }
+
+        socket.requestedSessionId = sessionId;
+
+        // Opening a session link adds the person as a viewer
+        await Session.addParticipant(sessionId, socket.userId);
+
         const session = await Session.findById(sessionId)
           .populate('owner', 'name email')
           .populate('participants.userId', 'name email');
@@ -66,24 +112,18 @@ export const initializeSocketHandlers = (io) => {
           return;
         }
 
-        // Auto-add user as participant if not already
-        if (!session.isParticipant(socket.userId)) {
-          session.participants.push({
-            userId: socket.userId,
-            role: 'viewer',
-            joinedAt: new Date()
-          });
-          await session.save();
-          await session.populate('participants.userId', 'name email');
-          console.log(`User ${socket.userId} auto-joined session ${sessionId} via WebSocket`);
-        }
+        // The person may have left or closed the tab while the session was loading
+        if (!socket.connected || socket.requestedSessionId !== sessionId) return;
+
+        if (socket.currentSessionId !== sessionId) leaveCurrentSession();
 
         // Join socket room
         socket.join(sessionId);
         socket.currentSessionId = sessionId;
+        // Re-check shape edit rights on (re)join, e.g. after an invite upgraded this user's role
+        socket.shapePermission = null;
 
-        // Use socket manager to track connections (prevents duplicates)
-        const { sessionUsers, isNewJoin } = socketManager.joinSession(sessionId, socket.userId, socket);
+        const { sessionUsers, isNewJoin } = socketManager.joinSession(sessionId, socket.userId, socket.id);
 
         // Get annotations
         const annotations = await Annotation.find({ sessionId })
@@ -97,16 +137,15 @@ export const initializeSocketHandlers = (io) => {
           activeUsers: sessionUsers
         });
 
-        // Notify others only if this is a new join (prevents duplicate notifications)
+        // Notify others only about the person's first tab
         if (isNewJoin) {
           socket.to(sessionId).emit('userJoined', {
             userId: socket.userId,
-            user: socket.user,
+            user: publicUser(socket.user),
+            role: session.getUserRole(socket.userId),
             timestamp: new Date()
           });
         }
-
-        console.log(`User ${socket.userId} joined session ${sessionId} (${sessionUsers.length} active)`);
       } catch (error) {
         console.error('Join session error:', error);
         socket.emit('error', { message: 'Failed to join session' });
@@ -118,9 +157,10 @@ export const initializeSocketHandlers = (io) => {
      */
     socket.on('cameraMove', (data) => {
       try {
-        const { sessionId, camera } = data;
+        const { sessionId } = data;
+        const camera = cleanCamera(data.camera);
 
-        if (!sessionId || socket.currentSessionId !== sessionId) {
+        if (!camera || !sessionId || socket.currentSessionId !== sessionId) {
           return;
         }
 
@@ -140,7 +180,8 @@ export const initializeSocketHandlers = (io) => {
      */
     socket.on('annotationAdd', async (data) => {
       try {
-        const { sessionId, coords, text, color, type } = data;
+        const { sessionId, text, color, type } = data;
+        const coords = cleanPoint(data.coords);
 
         if (!sessionId || socket.currentSessionId !== sessionId) {
           socket.emit('error', { message: 'Invalid session' });
@@ -160,6 +201,11 @@ export const initializeSocketHandlers = (io) => {
           return;
         }
 
+        if (!coords || (text && (typeof text !== 'string' || text.length > MAX_ANNOTATION_LENGTH))) {
+          socket.emit('error', { message: `Annotations can be at most ${MAX_ANNOTATION_LENGTH} characters` });
+          return;
+        }
+
         // Create annotation
         const annotation = new Annotation({
           sessionId,
@@ -173,17 +219,13 @@ export const initializeSocketHandlers = (io) => {
         await annotation.save();
         await annotation.populate('userId', 'name email');
 
-        // Add to session
-        session.annotations.push(annotation._id);
-        await session.save();
+        await Session.updateOne({ _id: sessionId }, { $addToSet: { annotations: annotation._id } });
 
         // Broadcast to all in room (including sender)
         io.to(sessionId).emit('annotationCreated', {
           annotation,
           timestamp: Date.now()
         });
-
-        console.log(`Annotation created in session ${sessionId}`);
       } catch (error) {
         console.error('Annotation add error:', error);
         socket.emit('error', { message: 'Failed to create annotation' });
@@ -197,7 +239,7 @@ export const initializeSocketHandlers = (io) => {
       try {
         const { annotationId, text, color } = data;
 
-        const annotation = await Annotation.findById(annotationId);
+        const annotation = isId(annotationId) && await Annotation.findById(annotationId);
         
         if (!annotation) {
           socket.emit('error', { message: 'Annotation not found' });
@@ -236,7 +278,7 @@ export const initializeSocketHandlers = (io) => {
       try {
         const { annotationId } = data;
 
-        const annotation = await Annotation.findById(annotationId);
+        const annotation = isId(annotationId) && await Annotation.findById(annotationId);
         
         if (!annotation) {
           socket.emit('error', { message: 'Annotation not found' });
@@ -248,7 +290,7 @@ export const initializeSocketHandlers = (io) => {
         // Check ownership or session owner
         const session = await Session.findById(sessionId);
         const isOwner = annotation.userId.toString() === socket.userId;
-        const isSessionOwner = session.owner.toString() === socket.userId;
+        const isSessionOwner = session?.owner.toString() === socket.userId;
 
         if (!isOwner && !isSessionOwner) {
           socket.emit('error', { message: 'Not authorized' });
@@ -256,6 +298,7 @@ export const initializeSocketHandlers = (io) => {
         }
 
         await Annotation.findByIdAndDelete(annotationId);
+        await Session.updateOne({ _id: sessionId }, { $pull: { annotations: annotationId } });
 
         // Broadcast deletion
         io.to(sessionId).emit('annotationDeleted', {
@@ -273,18 +316,25 @@ export const initializeSocketHandlers = (io) => {
      */
     socket.on('chatMessage', async (data) => {
       try {
-        const { sessionId, message, messageId } = data;
+        const { sessionId, messageId } = data;
+        const message = typeof data.message === 'string' ? data.message.trim() : '';
 
-        if (!sessionId || socket.currentSessionId !== sessionId) {
+        if (!message || !sessionId || socket.currentSessionId !== sessionId) {
+          return;
+        }
+
+        if (message.length > MAX_CHAT_LENGTH) {
+          socket.emit('error', { message: `Messages can be at most ${MAX_CHAT_LENGTH} characters` });
           return;
         }
 
         // Generate message ID if not provided
-        const msgId = messageId || crypto.randomBytes(16).toString('hex');
+        const msgId = typeof messageId === 'string' && messageId.length <= 64
+          ? messageId
+          : crypto.randomBytes(16).toString('hex');
 
         // Check for duplicate message (prevents double-send)
-        if (socketManager.isDuplicateMessage(msgId)) {
-          console.log(`Duplicate message detected: ${msgId}`);
+        if (socketManager.isDuplicateMessage(`${socket.userId}:${msgId}`)) {
           return;
         }
 
@@ -302,43 +352,15 @@ export const initializeSocketHandlers = (io) => {
         const chatData = {
           messageId: msgId,
           userId: socket.userId,
-          user: {
-            _id: socket.user._id,
-            name: socket.user.name,
-            email: socket.user.email
-          },
+          user: publicUser(socket.user),
           message,
           timestamp: Date.now()
         };
 
         // Broadcast to all in room (including sender for confirmation)
         io.to(sessionId).emit('chatMessage', chatData);
-        
-        console.log(`Chat message ${msgId} sent in session ${sessionId}`);
       } catch (error) {
         console.error('Chat message error:', error);
-      }
-    });
-
-    /**
-     * Model transformation sync
-     */
-    socket.on('modelTransform', (data) => {
-      try {
-        const { sessionId, transform } = data;
-
-        if (!sessionId || socket.currentSessionId !== sessionId) {
-          return;
-        }
-
-        // Broadcast to others in the room
-        socket.to(sessionId).emit('modelTransform', {
-          userId: socket.userId,
-          transform,
-          timestamp: Date.now()
-        });
-      } catch (error) {
-        console.error('Model transform error:', error);
       }
     });
 
@@ -373,21 +395,22 @@ export const initializeSocketHandlers = (io) => {
      */
     socket.on('sessionSave', async (data) => {
       try {
-        const { sessionId, cameraState } = data;
+        const { sessionId } = data;
+        const cameraState = cleanCamera(data.cameraState);
 
-        const session = await Session.findById(sessionId);
-        
-        if (!session || !session.canEdit(socket.userId)) {
-          socket.emit('error', { message: 'Not authorized' });
+        if (!cameraState || !sessionId || socket.currentSessionId !== sessionId) {
+          socket.emit('error', { message: 'Failed to save session' });
           return;
         }
 
-        if (cameraState) {
-          session.cameraState = cameraState;
-        }
+        const session = await Session.findById(sessionId).select('owner participants');
         
-        session.updatedAt = new Date();
-        await session.save();
+        if (!session || !session.canEdit(socket.userId)) {
+          socket.emit('error', { message: 'Only the owner and editors can save the view' });
+          return;
+        }
+
+        await Session.updateOne({ _id: sessionId }, { $set: { cameraState } });
 
         socket.emit('sessionSaved', {
           success: true,
@@ -403,51 +426,14 @@ export const initializeSocketHandlers = (io) => {
      * Leave session
      */
     socket.on('leaveSession', (data) => {
-      try {
-        const { sessionId } = data;
-        
-        if (sessionId) {
-          socket.leave(sessionId);
-          
-          // Remove from socket manager
-          const removed = socketManager.removeUserFromSession(sessionId, socket.userId);
-          
-          if (removed) {
-            // Notify others
-            socket.to(sessionId).emit('userLeft', {
-              userId: socket.userId,
-              user: socket.user,
-              timestamp: Date.now()
-            });
-          }
-        }
-        
-        socket.currentSessionId = null;
-      } catch (error) {
-        console.error('Leave session error:', error);
-      }
+      if (data?.sessionId === socket.requestedSessionId) socket.requestedSessionId = null;
+      if (data?.sessionId === socket.currentSessionId) leaveCurrentSession();
     });
 
     /**
      * Disconnect
      */
-    socket.on('disconnect', () => {
-      console.log(`User disconnected: ${socket.userId} (socket: ${socket.id})`);
-      
-      // Remove socket from manager and get session info
-      const info = socketManager.removeSocket(socket.id);
-      
-      if (info && info.sessionId) {
-        // Notify others that user left
-        socket.to(info.sessionId).emit('userLeft', {
-          userId: info.userId,
-          user: socket.user,
-          timestamp: Date.now()
-        });
-        
-        console.log(`User ${info.userId} removed from session ${info.sessionId} on disconnect`);
-      }
-    });
+    socket.on('disconnect', leaveCurrentSession);
   });
 };
 

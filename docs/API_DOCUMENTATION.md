@@ -109,7 +109,7 @@ Upload a 3D model file. **[Protected]**
 **Content-Type:** `multipart/form-data`
 
 **Body:**
-- `file`: File (required) - .glb, .gltf, .obj, or .ply file
+- `file`: File (required) - .glb, .gltf, .obj, .ply, or .stl file, up to `MAX_UPLOAD_MB` (default 100)
 
 **Response (201):**
 ```json
@@ -164,8 +164,7 @@ Get file metadata by ID. **[Protected]**
       "fileType": "glb",
       "uploadedBy": {
         "_id": "user-id",
-        "name": "John Doe",
-        "email": "john@example.com"
+        "name": "John Doe"
       },
       "createdAt": "2024-01-01T00:00:00.000Z"
     }
@@ -176,14 +175,14 @@ Get file metadata by ID. **[Protected]**
 ---
 
 ### GET `/files/:id/stream`
-Stream file content. **[Protected]**
+Stream file content. Only for the person who uploaded the file and participants of a session that uses it. **[Protected]**
 
 Returns file binary data with appropriate content-type headers.
 
 ---
 
 ### DELETE `/files/:id`
-Delete a file. **[Protected]**
+Delete a file you uploaded. Returns `409` while a session still uses it. **[Protected]**
 
 **Response (200):**
 ```json
@@ -265,14 +264,7 @@ Get session by ID. **[Protected]**
 ---
 
 ### POST `/sessions/:id/join`
-Join a session. **[Protected]**
-
-**Body:**
-```json
-{
-  "role": "viewer"
-}
-```
+Join a session as a viewer. Higher roles are only given through an invitation. **[Protected]**
 
 **Response (200):**
 ```json
@@ -288,17 +280,15 @@ Join a session. **[Protected]**
 ---
 
 ### POST `/sessions/:id/save`
-Save session state. **[Protected]**
+Save the view the session opens with. Owner and editors only. **[Protected]**
 
 **Body:**
 ```json
 {
   "cameraState": {
     "position": { "x": 0, "y": 0, "z": 5 },
-    "target": { "x": 0, "y": 0, "z": 0 },
-    "zoom": 1
-  },
-  "annotations": ["annotation-id-1", "annotation-id-2"]
+    "target": { "x": 0, "y": 0, "z": 0 }
+  }
 }
 ```
 
@@ -332,7 +322,7 @@ Get all annotations for a session. **[Protected]**
 ---
 
 ### DELETE `/sessions/:id`
-Delete a session (owner only). **[Protected]**
+Delete a session with its annotations and invitations (owner only). **[Protected]**
 
 **Response (200):**
 ```json
@@ -341,6 +331,37 @@ Delete a session (owner only). **[Protected]**
   "message": "Session deleted successfully"
 }
 ```
+
+---
+
+### POST `/sessions/:id/invite`
+Create an invitation link (owner only). **[Protected]**
+
+**Body (all optional):**
+```json
+{
+  "role": "viewer",
+  "expiresInHours": 168,
+  "maxUses": 1
+}
+```
+
+`role` is `viewer` or `editor`. Defaults: `viewer`, 168 hours, 1 use. A link can last up to 30 days and be used up to 100 times.
+
+### POST `/sessions/join/:token`
+Join a session with an invitation token. Someone who is already in the session gets the invitation's role if it is higher. **[Protected]**
+
+### GET `/sessions/:id/invitations`
+List the invitations of a session (owner only). **[Protected]**
+
+### DELETE `/sessions/invitations/:invitationId`
+Revoke an invitation (owner only). **[Protected]**
+
+### GET, POST `/sessions/:id/notes`
+List or add notes (participants only). **Body:** `{ "content": "..." }`, up to 5000 characters. **[Protected]**
+
+### PUT, DELETE `/sessions/:id/notes/:noteId`
+Authors can change and delete their notes; the session owner can delete any note. **[Protected]**
 
 ---
 
@@ -479,21 +500,29 @@ All error responses follow this format:
 - `401` - Unauthorized (invalid/missing token)
 - `403` - Forbidden (insufficient permissions)
 - `404` - Not Found
+- `409` - Conflict (e.g. deleting a file that a session uses)
+- `429` - Too Many Requests
 - `500` - Internal Server Error
 
 ---
 
 ## Rate Limiting
 
-- General API calls: 100 requests per 15 minutes per IP
-- File uploads: 10 uploads per hour per user
+Limits in production, per IP address:
+
+- All API calls: 600 per 15 minutes
+- Failed logins: 10 per 15 minutes for each email
+- New accounts: 20 per hour
+- File uploads: 20 per hour
+
+They are higher in development.
 
 When rate limit is exceeded:
 
 ```json
 {
   "success": false,
-  "message": "Too many requests from this IP, please try again later."
+  "message": "Too many requests. Please wait a few minutes and try again."
 }
 ```
 

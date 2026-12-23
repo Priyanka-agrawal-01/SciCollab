@@ -1,3 +1,4 @@
+import fs from 'fs';
 import winston from 'winston';
 
 const { combine, timestamp, printf, colorize, errors } = winston.format;
@@ -7,9 +8,21 @@ const logFormat = printf(({ level, message, timestamp, stack }) => {
   return `${timestamp} [${level}]: ${stack || message}`;
 });
 
+const isProduction = process.env.NODE_ENV === 'production';
+
+// Log files are for local development; hosts collect console output and may not allow writing files
+const fileTransports = [];
+if (!isProduction) {
+  fs.mkdirSync('logs', { recursive: true });
+  fileTransports.push(
+    new winston.transports.File({ filename: 'logs/error.log', level: 'error' }),
+    new winston.transports.File({ filename: 'logs/combined.log' })
+  );
+}
+
 // Create logger
 const logger = winston.createLogger({
-  level: process.env.NODE_ENV === 'production' ? 'info' : 'debug',
+  level: isProduction ? 'info' : 'debug',
   format: combine(
     errors({ stack: true }),
     timestamp({ format: 'YYYY-MM-DD HH:mm:ss' }),
@@ -22,20 +35,8 @@ const logger = winston.createLogger({
         logFormat
       )
     }),
-    new winston.transports.File({ 
-      filename: 'logs/error.log', 
-      level: 'error' 
-    }),
-    new winston.transports.File({ 
-      filename: 'logs/combined.log' 
-    })
+    ...fileTransports
   ]
 });
-
-// Create logs directory if it doesn't exist
-import fs from 'fs';
-if (!fs.existsSync('logs')) {
-  fs.mkdirSync('logs');
-}
 
 export default logger;

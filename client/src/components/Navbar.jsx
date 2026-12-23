@@ -25,17 +25,18 @@ const Navbar = () => {
           </Link>
 
           {/* User menu */}
-          <div className="flex items-center space-x-4">
-            <div className="flex items-center space-x-2 px-4 py-2 bg-white/5 rounded-lg border border-white/10">
+          <div className="flex items-center space-x-2 sm:space-x-4">
+            <div className="flex items-center space-x-2 px-3 sm:px-4 py-2 bg-white/5 rounded-lg border border-white/10" title={user?.name}>
               <User className="w-5 h-5 text-cosmic-400" />
-              <span className="font-medium text-white">{user?.name}</span>
+              <span className="hidden sm:inline max-w-[12rem] truncate font-medium text-white">{user?.name}</span>
             </div>
             <button
               onClick={handleLogout}
-              className="flex items-center space-x-2 px-4 py-2 text-sm bg-red-500/20 text-red-300 hover:bg-red-500/30 rounded-lg transition-all border border-red-500/30 hover:border-red-500/50 transform hover:scale-105"
+              aria-label="Logout"
+              className="flex items-center space-x-2 px-3 sm:px-4 py-2 text-sm bg-red-500/20 text-red-300 hover:bg-red-500/30 rounded-lg transition-all border border-red-500/30 hover:border-red-500/50 transform hover:scale-105"
             >
               <LogOut className="w-4 h-4" />
-              <span>Logout</span>
+              <span className="hidden sm:inline">Logout</span>
             </button>
           </div>
         </div>

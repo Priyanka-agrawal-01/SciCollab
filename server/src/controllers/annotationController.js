@@ -1,5 +1,11 @@
 import Annotation from '../models/Annotation.js';
 import Session from '../models/Session.js';
+import { errorDetail } from '../middleware/errorHandler.js';
+
+// Keep everyone who has the session open up to date
+const broadcast = (req, sessionId, event, data) => {
+  req.app.get('io')?.to(sessionId.toString()).emit(event, { ...data, timestamp: Date.now() });
+};
 
 /**
  * Create annotation
@@ -47,9 +53,8 @@ export const createAnnotation = async (req, res) => {
     await annotation.save();
     await annotation.populate('userId', 'name email');
 
-    // Add to session
-    session.annotations.push(annotation._id);
-    await session.save();
+    await Session.updateOne({ _id: sessionId }, { $addToSet: { annotations: annotation._id } });
+    broadcast(req, sessionId, 'annotationCreated', { annotation });
 
     res.status(201).json({
       success: true,
@@ -63,7 +68,7 @@ export const createAnnotation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to create annotation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -76,11 +81,10 @@ export const getAnnotation = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const annotation = await Annotation.findById(id)
-      .populate('userId', 'name email')
-      .populate('sessionId', 'name');
+    const annotation = await Annotation.findById(id).populate('userId', 'name email');
+    const session = annotation && await Session.findById(annotation.sessionId);
 
-    if (!annotation) {
+    if (!session?.isParticipant(req.userId)) {
       return res.status(404).json({
         success: false,
         message: 'Annotation not found'
@@ -98,7 +102,7 @@ export const getAnnotation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get annotation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -138,6 +142,7 @@ export const updateAnnotation = async (req, res) => {
     annotation.updatedAt = new Date();
     await annotation.save();
     await annotation.populate('userId', 'name email');
+    broadcast(req, annotation.sessionId, 'annotationUpdated', { annotation });
 
     res.json({
       success: true,
@@ -151,7 +156,7 @@ export const updateAnnotation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to update annotation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -185,15 +190,9 @@ export const deleteAnnotation = async (req, res) => {
       });
     }
 
-    // Remove from session
-    if (session) {
-      session.annotations = session.annotations.filter(
-        a => a.toString() !== id
-      );
-      await session.save();
-    }
-
     await Annotation.findByIdAndDelete(id);
+    await Session.updateOne({ _id: annotation.sessionId }, { $pull: { annotations: id } });
+    broadcast(req, annotation.sessionId, 'annotationDeleted', { annotationId: id });
 
     res.json({
       success: true,
@@ -204,7 +203,7 @@ export const deleteAnnotation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to delete annotation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -216,6 +215,14 @@ export const deleteAnnotation = async (req, res) => {
 export const getAnnotationsBySession = async (req, res) => {
   try {
     const { sessionId } = req.params;
+
+    const session = await Session.findById(sessionId);
+    if (!session?.isParticipant(req.userId)) {
+      return res.status(404).json({
+        success: false,
+        message: 'Session not found'
+      });
+    }
 
     const annotations = await Annotation.find({ sessionId })
       .sort({ createdAt: 1 })
@@ -233,7 +240,7 @@ export const getAnnotationsBySession = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get annotations',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };

@@ -66,7 +66,6 @@ const invitationSchema = new mongoose.Schema({
 // Index for faster queries
 invitationSchema.index({ sessionId: 1, isActive: 1 });
 invitationSchema.index({ token: 1, isActive: 1 });
-invitationSchema.index({ expiresAt: 1 });
 
 // Method to check if invitation is valid
 invitationSchema.methods.isValid = function() {
@@ -76,18 +75,26 @@ invitationSchema.methods.isValid = function() {
   return true;
 };
 
-// Method to mark invitation as used
-invitationSchema.methods.markUsed = async function(userId) {
-  this.usesCount += 1;
-  this.usedBy = userId;
-  this.usedAt = new Date();
-  
-  // Deactivate if max uses reached
-  if (this.maxUses > 0 && this.usesCount >= this.maxUses) {
-    this.isActive = false;
+// Use the invitation once. Checked and counted in a single step so a single-use link can't be
+// used by two people at the same moment. Resolves to false if it is no longer valid.
+invitationSchema.methods.claimUse = async function(userId) {
+  const now = new Date();
+  const claimed = await this.constructor.findOneAndUpdate(
+    {
+      _id: this._id,
+      isActive: true,
+      expiresAt: { $gt: now },
+      $or: [{ maxUses: { $lte: 0 } }, { $expr: { $lt: ['$usesCount', '$maxUses'] } }]
+    },
+    { $inc: { usesCount: 1 }, $set: { usedBy: userId, usedAt: now } },
+    { returnDocument: 'after' }
+  );
+  if (!claimed) return false;
+
+  if (claimed.maxUses > 0 && claimed.usesCount >= claimed.maxUses) {
+    await this.constructor.updateOne({ _id: this._id }, { $set: { isActive: false } });
   }
-  
-  await this.save();
+  return true;
 };
 
 // Static method to clean expired invitations

@@ -53,12 +53,11 @@ annotationSchema.index({ sessionId: 1, createdAt: -1 });
 annotationSchema.index({ userId: 1 });
 
 // Method to sanitize text (prevent XSS)
-annotationSchema.pre('save', function(next) {
+annotationSchema.pre('save', function() {
   if (this.text) {
     // Basic XSS prevention - strip HTML tags
     this.text = this.text.replace(/<[^>]*>/g, '');
   }
-  next();
 });
 
 const Annotation = mongoose.model('Annotation', annotationSchema);

@@ -1,11 +1,28 @@
 import { create } from 'zustand';
-import { authAPI } from '../utils/api';
+import { authAPI, getErrorMessage, LOGIN_EXPIRED_EVENT } from '../utils/api';
 import { initSocket, disconnectSocket } from '../utils/socket';
 
+// The old demo stored this placeholder as a login; it never worked on the real pages
+if (localStorage.getItem('demoMode')) {
+  ['demoMode', 'token', 'user'].forEach((key) => localStorage.removeItem(key));
+}
+
+const readSavedUser = () => {
+  try {
+    return JSON.parse(localStorage.getItem('user'));
+  } catch {
+    return null;
+  }
+};
+
+const savedUser = readSavedUser();
+const savedToken = localStorage.getItem('token');
+
 const useAuthStore = create((set, get) => ({
-  user: JSON.parse(localStorage.getItem('user')) || null,
-  token: localStorage.getItem('token') || null,
-  isAuthenticated: !!localStorage.getItem('token'),
+  user: savedUser,
+  token: savedToken,
+  // Pages need both, so a half-saved login counts as signed out
+  isAuthenticated: !!savedToken && !!savedUser,
   isLoading: false,
   error: null,
 
@@ -31,7 +48,7 @@ const useAuthStore = create((set, get) => ({
       
       return { success: true };
     } catch (error) {
-      const errorMessage = error.response?.data?.message || 'Registration failed';
+      const errorMessage = getErrorMessage(error, 'Registration failed');
       set({ error: errorMessage, isLoading: false });
       return { success: false, error: errorMessage };
     }
@@ -59,7 +76,7 @@ const useAuthStore = create((set, get) => ({
       
       return { success: true };
     } catch (error) {
-      const errorMessage = error.response?.data?.message || 'Login failed';
+      const errorMessage = getErrorMessage(error, 'Login failed');
       set({ error: errorMessage, isLoading: false });
       return { success: false, error: errorMessage };
     }
@@ -95,26 +112,17 @@ const useAuthStore = create((set, get) => ({
       set({ user, isAuthenticated: true });
       
       return true;
-    } catch (error) {
-      get().logout();
+    } catch {
+      // A rejected login is handled by LOGIN_EXPIRED_EVENT below. Anything else (server starting up,
+      // no internet) must not sign the person out.
       return false;
     }
   },
 
   // Clear error
-  clearError: () => set({ error: null }),
-
-  // Set user (for demo mode)
-  setUser: (user) => {
-    localStorage.setItem('user', JSON.stringify(user));
-    set({ user, isAuthenticated: true });
-  },
-
-  // Set token (for demo mode)
-  setToken: (token) => {
-    localStorage.setItem('token', token);
-    set({ token, isAuthenticated: true });
-  }
+  clearError: () => set({ error: null })
 }));
+
+window.addEventListener(LOGIN_EXPIRED_EVENT, () => useAuthStore.getState().logout());
 
 export default useAuthStore;

@@ -1,98 +1,73 @@
-import mongoose from 'mongoose';
 import FileMetadata from '../models/FileMetadata.js';
-import { uploadToGridFS } from '../utils/gridfsUpload.js';
+import Session from '../models/Session.js';
+import { getFileBucket } from '../utils/gridfsStorage.js';
 import logger from '../utils/logger.js';
-import path from 'path';
+import { errorDetail } from '../middleware/errorHandler.js';
 
 /**
- * Upload file
+ * A model can be opened by the person who uploaded it and by everyone in a session that uses it
+ */
+const canReadFile = async (file, userId) => (
+  file.uploadedBy.equals(userId) ||
+  !!(await Session.exists({
+    fileId: file._id,
+    $or: [{ owner: userId }, { 'participants.userId': userId }]
+  }))
+);
+
+/**
+ * Upload file (already stored in GridFS by the upload middleware)
  * POST /api/files/upload
  */
 export const uploadFile = async (req, res) => {
+  const stored = req.file;
+
+  if (!stored) {
+    return res.status(400).json({
+      success: false,
+      message: 'No file was uploaded'
+    });
+  }
+
+  const discard = () => getFileBucket().delete(stored.gridFsId).catch(error => {
+    logger.error('Could not remove rejected upload:', error);
+  });
+
   try {
-    if (!req.file) {
+    if (!stored.size) {
+      await discard();
       return res.status(400).json({
         success: false,
-        message: 'No file was uploaded or file upload was aborted'
+        message: 'This file is empty'
       });
     }
 
-    logger.info(`Processing file upload: ${req.file.originalname} (${(req.file.size / (1024 * 1024)).toFixed(2)} MB)`);
-    
-    // Upload file to GridFS
-    const uploadedFile = await uploadToGridFS(req.file, req.userId);
-    
-    // Create file metadata
-    const fileMetadata = new FileMetadata({
-      filename: uploadedFile.filename,
-      originalName: uploadedFile.originalName,
-      mimeType: uploadedFile.mimeType,
-      size: uploadedFile.size,
-      gridFsId: uploadedFile.id,
+    const file = await FileMetadata.create({
+      filename: stored.filename,
+      originalName: stored.originalName,
+      mimeType: stored.mimeType,
+      size: stored.size,
+      gridFsId: stored.gridFsId,
       uploadedBy: req.userId,
-      fileType: uploadedFile.fileType,
-      path: `/api/files/${uploadedFile.id}/stream`,
-      thumbnail: null,
-      dimensions: null,
-      status: 'uploaded',
-      metadata: {
-        encoding: req.file.encoding,
-        fieldname: req.file.fieldname,
-        size: req.file.size,
-        mimetype: req.file.mimetype
-      }
+      fileType: stored.fileType
     });
 
-    await fileMetadata.save();
-    
-    logger.info(`File upload completed: ${fileMetadata._id} (${fileMetadata.filename})`);
+    logger.info(`File uploaded: ${file._id} (${(file.size / (1024 * 1024)).toFixed(2)} MB)`);
 
-    // Return success response with file info
     res.status(201).json({
       success: true,
       message: 'File uploaded successfully',
       data: {
-        file: {
-          _id: fileMetadata._id,
-          filename: fileMetadata.filename,
-          originalName: fileMetadata.originalName,
-          size: fileMetadata.size,
-          fileType: fileMetadata.fileType,
-          mimeType: fileMetadata.mimeType,
-          gridFsId: fileMetadata.gridFsId,
-          uploadedBy: fileMetadata.uploadedBy,
-          createdAt: fileMetadata.createdAt,
-          url: `/api/files/${fileMetadata._id}/stream`
-        }
+        file
       }
     });
-    
   } catch (error) {
+    await discard();
     logger.error('File upload error:', error);
-    
-    // Handle specific error cases
-    if (error.name === 'ValidationError') {
-      return res.status(400).json({
-        success: false,
-        message: 'Validation error',
-        errors: Object.values(error.errors).map(err => err.message)
-      });
-    }
-    
-    // Handle MongoDB duplicate key error
-    if (error.code === 11000) {
-      return res.status(409).json({
-        success: false,
-        message: 'A file with this name already exists',
-        error: 'File already exists'
-      });
-    }
-    
-    // Generic error response
     res.status(500).json({
       success: false,
-      message: 'Failed to process file upload',
-      error: process.env.NODE_ENV === 'development' ? error.message : 'Internal server error'
+      message: 'Failed to save the uploaded file',
+      error: errorDetail(error)
     });
   }
 };
@@ -105,9 +80,10 @@ export const getFileMetadata = async (req, res) => {
   try {
     const { id } = req.params;
 
-    const fileMetadata = await FileMetadata.findById(id).populate('uploadedBy', 'name email');
-    
-    if (!fileMetadata) {
+    const fileMetadata = await FileMetadata.findById(id);
+
+    // Same answer for "missing" and "not yours", so ids can't be probed
+    if (!fileMetadata || !(await canReadFile(fileMetadata, req.userId))) {
       return res.status(404).json({
         success: false,
         message: 'File not found'
@@ -125,7 +101,7 @@ export const getFileMetadata = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get file metadata',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -140,19 +116,15 @@ export const streamFile = async (req, res) => {
 
     // Find file metadata
     const fileMetadata = await FileMetadata.findById(id);
-    
-    if (!fileMetadata) {
+
+    if (!fileMetadata || !(await canReadFile(fileMetadata, req.userId))) {
       return res.status(404).json({
         success: false,
         message: 'File not found'
       });
     }
 
-    // Get GridFS bucket
-    const db = mongoose.connection.db;
-    const bucket = new mongoose.mongo.GridFSBucket(db, {
-      bucketName: 'uploads'
-    });
+    const bucket = getFileBucket();
 
     // Check if file exists in GridFS
     const files = await bucket.find({ _id: fileMetadata.gridFsId }).toArray();
@@ -166,8 +138,11 @@ export const streamFile = async (req, res) => {
 
     // Set headers
     res.set('Content-Type', fileMetadata.mimeType);
-    res.set('Content-Disposition', `inline; filename="${fileMetadata.originalName}"`);
-    res.set('Content-Length', fileMetadata.size);
+    // encodeURIComponent keeps quotes and non-English characters valid in the header
+    res.set('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(fileMetadata.originalName)}`);
+    res.set('Content-Length', files[0].length);
+    // An uploaded file never changes, so the browser can reuse it when the session is reopened
+    res.set('Cache-Control', 'private, max-age=86400, immutable');
 
     // Stream file
     const downloadStream = bucket.openDownloadStream(fileMetadata.gridFsId);
@@ -179,8 +154,12 @@ export const streamFile = async (req, res) => {
           success: false,
           message: 'Error streaming file'
         });
+      } else {
+        // Part of the file was already sent: drop the connection so the client sees a failed download
+        res.destroy();
       }
     });
+    res.on('close', () => downloadStream.destroy());
 
     downloadStream.pipe(res);
   } catch (error) {
@@ -189,7 +168,7 @@ export const streamFile = async (req, res) => {
       res.status(500).json({
         success: false,
         message: 'Failed to stream file',
-        error: error.message
+        error: errorDetail(error)
       });
     }
   }
@@ -202,8 +181,7 @@ export const streamFile = async (req, res) => {
 export const getUserFiles = async (req, res) => {
   try {
     const files = await FileMetadata.find({ uploadedBy: req.userId })
-      .sort({ createdAt: -1 })
-      .populate('uploadedBy', 'name email');
+      .sort({ createdAt: -1 });
 
     res.json({
       success: true,
@@ -217,7 +195,7 @@ export const getUserFiles = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get files',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -247,16 +225,20 @@ export const deleteFile = async (req, res) => {
       });
     }
 
-    // Delete from GridFS
-    const db = mongoose.connection.db;
-    const bucket = new mongoose.mongo.GridFSBucket(db, {
-      bucketName: 'uploads'
-    });
+    // Deleting a model that a session still shows would leave that session empty for everyone
+    const sessionCount = await Session.countDocuments({ fileId: id });
+    if (sessionCount > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `This file is used by ${sessionCount} session${sessionCount > 1 ? 's' : ''}. Delete ${sessionCount > 1 ? 'them' : 'it'} first.`
+      });
+    }
 
-    await bucket.delete(fileMetadata.gridFsId);
-
-    // Delete metadata
+    // Remove the listing first: if the second step fails, no broken entry is left behind
     await FileMetadata.findByIdAndDelete(id);
+    await getFileBucket().delete(fileMetadata.gridFsId).catch(error => {
+      logger.error(`Could not remove stored data of file ${id}:`, error);
+    });
 
     res.json({
       success: true,
@@ -267,7 +249,7 @@ export const deleteFile = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to delete file',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };

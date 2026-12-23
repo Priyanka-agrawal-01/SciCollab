@@ -1,4 +1,11 @@
 /**
+ * Error text for API responses: internal details are only shown in development
+ */
+export const errorDetail = (error) => (
+  process.env.NODE_ENV === 'production' ? undefined : error.message
+);
+
+/**
  * Global error handling middleware
  */
 export const errorHandler = (err, req, res, next) => {
@@ -66,8 +73,11 @@ export const errorHandler = (err, req, res, next) => {
   }
 
   // Default server error
-  const statusCode = err.statusCode || 500;
-  const message = err.message || 'Internal server error';
+  const statusCode = err.statusCode || err.status || 500;
+  // Unexpected errors can contain internal details, so production only says that something went wrong
+  const message = statusCode < 500 || process.env.NODE_ENV !== 'production'
+    ? err.message || 'Internal server error'
+    : 'Internal server error';
 
   res.status(statusCode).json({
     success: false,

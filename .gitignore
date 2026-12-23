@@ -42,3 +42,6 @@ temp/
 # Local DB
 db/
 mongo_data/
+
+.vercel
+.env*.local
