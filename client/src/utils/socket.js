@@ -1,7 +1,6 @@
 import { io } from 'socket.io-client';
 import { isDemoSession } from './demoData';
-
-const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000').replace(/\/+$/, '');
+import { SOCKET_URL } from './serverUrl';
 
 let socket = null;
 let socketToken = null;
@@ -26,7 +25,8 @@ export const initSocket = (token) => {
     auth: {
       token
     },
-    transports: ['websocket', 'polling'],
+    // Polling needs every request to reach the same server process, which Vercel doesn't guarantee
+    transports: ['websocket'],
     // Keep trying: a sleeping or redeploying server can take a minute to come back
     reconnection: true,
     reconnectionDelay: 1000,

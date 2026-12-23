@@ -2,14 +2,19 @@ const LOCAL_ORIGIN = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/;
 
 const isProduction = () => process.env.NODE_ENV === 'production';
 
+// On Vercel the website and the server share these addresses: the live site, the branch, this deployment
+const getVercelUrls = (env) => [env.VERCEL_PROJECT_PRODUCTION_URL, env.VERCEL_BRANCH_URL, env.VERCEL_URL]
+  .filter(Boolean)
+  .map(host => `https://${host}`);
+
 /**
- * Frontend addresses from FRONTEND_URL: one, or several separated by commas.
+ * Frontend addresses from FRONTEND_URL (one, or several separated by commas), then the ones Vercel provides.
  * Trailing slashes are dropped because browsers send origins without them.
  */
-export const getFrontendUrls = () => (process.env.FRONTEND_URL || '')
-  .split(',')
-  .map(url => url.trim().replace(/\/+$/, ''))
-  .filter(Boolean);
+export const getFrontendUrls = (env = process.env) => [
+  ...(env.FRONTEND_URL || '').split(',').map(url => url.trim().replace(/\/+$/, '')).filter(Boolean),
+  ...getVercelUrls(env)
+];
 
 /**
  * Requests without an origin (curl, health checks) are allowed; localhost is only allowed in development

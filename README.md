@@ -56,7 +56,7 @@ docker-compose up --build
 ### Manual Setup
 
 #### Prerequisites
-- Node.js 20.19+ 
+- Node.js 22 
 - MongoDB 5.0+
 - npm or yarn
 

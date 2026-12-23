@@ -1,3 +1,5 @@
+import { getFrontendUrls } from './origins.js';
+
 // The value in .env.example; anyone can read it on GitHub, so it must never sign real tokens
 const EXAMPLE_JWT_SECRET = 'supersecret_change_in_production';
 
@@ -14,7 +16,7 @@ export const findEnvProblems = (env = process.env) => {
     problems.push('JWT_SECRET is the example value or too short. Set it to a long random value.');
   }
   if (isProduction && !env.MONGO_URI) problems.push('MONGO_URI is not set.');
-  if (isProduction && !env.FRONTEND_URL) {
+  if (isProduction && !getFrontendUrls(env).length) {
     problems.push('FRONTEND_URL is not set. Set it to the address of the website, e.g. https://my-site.vercel.app');
   }
   return problems;

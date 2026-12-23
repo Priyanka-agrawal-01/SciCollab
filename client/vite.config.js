@@ -4,6 +4,13 @@ import { fileURLToPath } from 'url';
 
 export default defineConfig({
   plugins: [react()],
+  define: {
+    'import.meta.env.VITE_ON_VERCEL': JSON.stringify(!!process.env.VERCEL), // also true in `vercel dev`
+    // Vercel refuses requests over 4.5 MB before they reach a server hosted there
+    'import.meta.env.VITE_MAX_UPLOAD_MB': JSON.stringify(
+      process.env.VITE_MAX_UPLOAD_MB || (process.env.VERCEL && !process.env.VITE_API_URL ? '4' : '100')
+    )
+  },
   resolve: {
     alias: {
       '@': fileURLToPath(new URL('./src', import.meta.url))

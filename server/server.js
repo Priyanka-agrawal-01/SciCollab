@@ -1,5 +1,4 @@
-// Loads .env first: the modules below read process.env while they are being imported
-import 'dotenv/config';
+import './src/config/loadEnv.js';
 import express from 'express';
 import http from 'http';
 import mongoose from 'mongoose';
@@ -169,6 +168,8 @@ export const config = {
   },
 };
 
-export { server, io };
+export { app, server, io };
 
-export default app;
+// Vercel sends requests to the default export. It has to be the HTTP server, not the Express app,
+// because live sessions connect to the HTTP server.
+export default server;

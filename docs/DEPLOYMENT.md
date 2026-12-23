@@ -17,7 +17,7 @@ This guide covers deploying the SciCollab platform in various environments.
 
 ### Prerequisites
 
-- Node.js 20.19+
+- Node.js 22
 - MongoDB 5.0+
 - npm or yarn
 
@@ -135,9 +135,19 @@ docker-compose up --build
 
 ## Production Deployment
 
-### Vercel (website) + Render (server) + MongoDB Atlas
+The website goes on Vercel. The server can run on Render or on Vercel; `vercel.json` works for both.
 
-The server keeps live connections open, so it needs a host that runs it all the time. Vercel only serves the website.
+| | Server on Render | Server on Vercel |
+| --- | --- | --- |
+| Live sessions | Everyone reaches the same server | Two people can land on different copies of the server and then don't see each other's changes. Fixing that needs a shared store such as Redis |
+| Live connections | Stay open | Closed at the function's time limit (5 minutes on the free plan); the site reconnects by itself |
+| Model uploads | Up to `MAX_UPLOAD_MB` (100) | About 4 MB, because Vercel refuses requests over 4.5 MB |
+| Setup | Two dashboards | One dashboard |
+
+In both cases the database is on MongoDB Atlas, and **Network Access** there must allow the server's address. Vercel's
+addresses change, so a server on Vercel needs `0.0.0.0/0` together with a strong database password.
+
+### Option A: Vercel (website) + Render (server)
 
 **Render → New → Web Service**, connected to this repository:
 
@@ -145,7 +155,7 @@ The server keeps live connections open, so it needs a host that runs it all the 
 | --- | --- |
 | Root Directory | *(empty)* |
 | Build Command | `npm ci --workspace server --omit=dev` |
-| Start Command | `npm start --workspace server` |
+| Start Command | `npm start` |
 | Health Check Path | `/health` |
 
 Environment variables on Render:
@@ -157,8 +167,6 @@ Environment variables on Render:
 | `JWT_SECRET` | A long random value (Render can generate it) |
 | `FRONTEND_URL` | Address of the website, e.g. `https://my-site.vercel.app`. Separate several with commas |
 
-In Atlas, **Network Access** must allow the server's address.
-
 Environment variables on Vercel, followed by a new deployment:
 
 | Name | Value |
@@ -166,7 +174,33 @@ Environment variables on Vercel, followed by a new deployment:
 | `VITE_API_URL` | `https://<render-address>/api` |
 | `VITE_SOCKET_URL` | `https://<render-address>` |
 
-Open `https://<render-address>/health`: it should answer with `"database":"connected"`. The server stops at startup and
+### Option B: everything on Vercel
+
+`vercel.json` defines two services in one project, on one address:
+
+| Service | Folder | Public paths |
+| --- | --- | --- |
+| `server` | `server/` | `/api/*`, `/socket.io/*` (live sessions), `/health` |
+| `client` | `client/` | everything else |
+
+There are no bindings, because the website runs in the visitor's browser and the server only calls MongoDB.
+
+Environment variables on Vercel:
+
+| Name | Value |
+| --- | --- |
+| `MONGO_URI` | As above |
+| `JWT_SECRET` | A long random value |
+
+Leave `VITE_API_URL` and `VITE_SOCKET_URL` unset so the website uses its own address. `FRONTEND_URL` is only needed for a
+custom domain that isn't the project's main one.
+
+`vercel dev` runs both services locally, but its server doesn't accept WebSockets, so live sessions don't connect there. Use
+`npm run dev:server` and `npm run dev:client` to work on those.
+
+### Check the deployment
+
+Open `/health` on the server's address: it should answer with `"database":"connected"`. The server stops at startup and
 writes the reason to the log when a required variable is missing or `JWT_SECRET` is too weak.
 
 ### 1. Server Setup
@@ -177,7 +211,7 @@ writes the reason to the log when a required variable is missing or `JWT_SECRET`
 - Ubuntu 20.04+ or similar
 - 2GB RAM minimum
 - 20GB disk space
-- Node.js 20.19+
+- Node.js 22
 - MongoDB 5.0+
 - Nginx (for reverse proxy)
 
