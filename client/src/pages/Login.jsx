@@ -1,13 +1,17 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { LogIn, Layers, Sparkles } from 'lucide-react';
 import useAuthStore from '../store/authStore';
 import toast from 'react-hot-toast';
 import CosmicBackground from '../components/CosmicBackground';
 
 const Login = () => {
-  const navigate = useNavigate();
+  const location = useLocation(); // state.from is the page to continue to, e.g. an invitation
   const { login, isLoading, error, clearError } = useAuthStore();
+  const isInvited = location.state?.from?.startsWith('/join/');
+
+  // Don't show an error left over from the other form
+  useEffect(() => clearError, [clearError]);
   
   const [formData, setFormData] = useState({
     email: '',
@@ -29,7 +33,6 @@ const Login = () => {
     
     if (result.success) {
       toast.success('Login successful!');
-      navigate('/dashboard');
     } else {
       toast.error(result.error || 'Login failed');
     }
@@ -61,6 +64,12 @@ const Login = () => {
             <span>Sign In</span>
           </h2>
           
+          {isInvited && !error && (
+            <div className="mb-4 p-3 bg-cosmic-500/20 border border-cosmic-500/50 text-white/90 rounded-lg">
+              Sign in or create an account to join the session you were invited to.
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 text-red-200 rounded-lg backdrop-blur-sm animate-slide-down">
               {error}
@@ -76,6 +85,7 @@ const Login = () => {
                 type="email"
                 id="email"
                 name="email"
+                autoComplete="email"
                 value={formData.email}
                 onChange={handleChange}
                 required
@@ -92,6 +102,7 @@ const Login = () => {
                 type="password"
                 id="password"
                 name="password"
+                autoComplete="current-password"
                 value={formData.password}
                 onChange={handleChange}
                 required
@@ -122,8 +133,8 @@ const Login = () => {
 
           <div className="mt-6 text-center animate-fade-in" style={{ animationDelay: '0.3s' }}>
             <p className="text-white/70">
-              Don't have an account?{' '}
-              <Link to="/register" className="text-cosmic-400 hover:text-cosmic-300 font-medium transition-colors">
+              Don&apos;t have an account?{' '}
+              <Link to="/register" state={location.state} className="text-cosmic-400 hover:text-cosmic-300 font-medium transition-colors">
                 Sign up
               </Link>
             </p>

@@ -1,13 +1,12 @@
-import { useRef, useEffect, useState, useMemo, Suspense, forwardRef, useImperativeHandle, useCallback } from 'react';
+import { useRef, useEffect, useState, useMemo, forwardRef, useImperativeHandle, useCallback } from 'react';
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Html, useProgress, TransformControls, Line } from '@react-three/drei';
-import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
-import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader';
-import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader';
+import { OrbitControls, PerspectiveCamera, Html, TransformControls, Line } from '@react-three/drei';
 import * as THREE from 'three';
-import { Edit3, Trash2, Minus, ChevronUp, Ruler, X, Move, RotateCw, Maximize2 } from 'lucide-react';
+import { Edit3, Trash2, Minus, ChevronUp, Ruler, X, Move, RotateCw, Maximize2, AlertCircle } from 'lucide-react';
 import Shape3D from './Shape3D.jsx';
-import { MODEL_ID } from '../utils/scene';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
+import { MODEL_ID, REFLECTION_STRENGTH } from '../utils/scene';
+import { loadModel, disposeModel } from '../utils/loadModel';
 import { sendDrawStroke, sendDrawEnd, clearDrawings as clearDrawingsSocket, onSocketEvent, offSocketEvent } from '../utils/socket';
 
 const DEFAULT_LAYERS = { models: true, shapes: true, annotations: true, drawings: true, grid: true };
@@ -21,23 +20,43 @@ const TRANSFORM_LABELS = {
   scale: { label: 'Scale', icon: Maximize2 }
 };
 
-// Loading component
-function Loader() {
-  const { progress } = useProgress();
-  return (
-    <Html center>
-      <div className="text-white text-center">
-        <div className="w-16 h-16 border-4 border-white border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-        <p className="text-lg">{progress.toFixed(0)}% loaded</p>
-      </div>
-    </Html>
-  );
+// Keep hover labels inside the viewer, below its panels and dialogs
+const LABEL_Z_INDEX = [5, 0];
+
+const SNAPSHOT_BACKGROUND = '#0b1020';
+
+// Soft light from all sides. Metal only shows what it reflects, so without this it would be black,
+// and metal is the default material of GLB files.
+function StudioLight() {
+  const { gl, scene } = useThree();
+
+  useEffect(() => {
+    const generator = new THREE.PMREMGenerator(gl);
+    const room = new RoomEnvironment();
+    const target = generator.fromScene(room, 0.04);
+    scene.environment = target.texture;
+    generator.dispose();
+    room.traverse((object) => {
+      object.geometry?.dispose();
+      object.material?.dispose();
+    });
+
+    return () => {
+      scene.environment = null;
+      target.dispose();
+    };
+  }, [gl, scene]);
+
+  return null;
 }
+
+// Parts of a model that can be seen and recolored: surfaces, and points of a scan
+const isDrawable = (object) => object.isMesh || object.isPoints;
 
 // Convert loader materials (e.g. OBJ's Phong) to MeshStandardMaterial so the material
 // editor can change metalness/roughness, and remember the originals for "Reset"
 const toStandardMaterial = (m) => {
-  if (m.isMeshStandardMaterial) return m;
+  if (m.isMeshStandardMaterial || m.isPointsMaterial) return m;
   return new THREE.MeshStandardMaterial({
     color: m.color ? m.color.clone() : new THREE.Color('#ffffff'),
     map: m.map || null,
@@ -52,10 +71,11 @@ const toStandardMaterial = (m) => {
 
 const prepareModel = (object) => {
   object.traverse((child) => {
-    if (!child.isMesh) return;
+    if (!isDrawable(child)) return;
     child.material = Array.isArray(child.material)
       ? child.material.map(toStandardMaterial)
       : toStandardMaterial(child.material);
+    [child.material].flat().forEach((material) => { material.envMapIntensity = REFLECTION_STRENGTH; });
     child.userData.originalMaterial = child.material;
     child.castShadow = true;
     child.receiveShadow = true;
@@ -69,7 +89,7 @@ const applyMaterialOverrides = (object, overrides = {}) => {
 
   object.traverse((child) => {
     const original = child.userData?.originalMaterial;
-    if (!child.isMesh || !original) return;
+    if (!isDrawable(child) || !original) return;
 
     if (!hasOverrides) {
       child.material = original;
@@ -104,13 +124,13 @@ const applyMaterialOverrides = (object, overrides = {}) => {
 const readMaterialInfo = (object) => {
   let info = null;
   object.traverse((child) => {
-    if (info || !child.isMesh) return;
+    if (info || !isDrawable(child)) return;
     const m = Array.isArray(child.material) ? child.material[0] : child.material;
     info = {
       color: `#${m.color.getHexString()}`,
       opacity: m.opacity,
-      metalness: m.metalness,
-      roughness: m.roughness
+      metalness: m.metalness ?? 0,
+      roughness: m.roughness ?? 1
     };
   });
   return info;
@@ -131,94 +151,54 @@ const getBounds = (object) => {
   };
 };
 
-// Model component
-function Model({ url, fileType, visible = true, transform, materialOverrides, onLoaded, onPick }) {
+// Model component; `createModel` builds the model in the browser (demo) instead of downloading `url`
+function Model({ url, fileType, authToken, createModel, visible = true, transform, materialOverrides, onLoaded, onStatus, onPick }) {
   const [model, setModel] = useState(null);
+  const raycaster = useThree((state) => state.raycaster);
   const onLoadedRef = useRef(onLoaded);
   onLoadedRef.current = onLoaded;
+  const onStatusRef = useRef(onStatus);
+  onStatusRef.current = onStatus;
 
   useEffect(() => {
-    let loader;
+    const controller = new AbortController();
+    let loaded = null;
 
-    // Extract token from URL if present
-    const urlObj = new URL(url, window.location.origin);
-    const token = urlObj.searchParams.get('token');
-
-    // Setup loader with authentication
-    const loadWithAuth = (loaderInstance, onLoad, onProgress, onError) => {
-      // For authenticated requests, we need to fetch the file first
-      if (token) {
-        // Get the base URL without query params
-        const baseUrl = url.split('?')[0];
-
-        fetch(baseUrl, {
-          headers: {
-            'Authorization': `Bearer ${token}`
-          },
-          credentials: 'include'
-        })
-        .then(response => {
-          if (!response.ok) {
-            throw new Error(`HTTP error! status: ${response.status}`);
-          }
-          return response.blob();
-        })
-        .then(blob => {
-          const blobUrl = URL.createObjectURL(blob);
-          loaderInstance.load(blobUrl,
-            (result) => {
-              URL.revokeObjectURL(blobUrl);
-              onLoad(result);
-            },
-            onProgress,
-            (error) => {
-              URL.revokeObjectURL(blobUrl);
-              onError(error);
-            }
-          );
-        })
-        .catch(error => {
-          console.error('Error fetching model:', error);
-          onError(error);
-        });
-      } else {
-        loaderInstance.load(url, onLoad, onProgress, onError);
+    const load = async () => {
+      onStatusRef.current?.({ state: 'loading', progress: 0 });
+      try {
+        const object = createModel
+          ? createModel()
+          : await loadModel({
+              url,
+              fileType,
+              token: authToken,
+              signal: controller.signal,
+              onProgress: (progress) => onStatusRef.current?.({ state: 'loading', progress })
+            });
+        if (controller.signal.aborted) {
+          disposeModel(object);
+          return;
+        }
+        loaded = object;
+        prepareModel(object);
+        // Clicks count as hitting a scan when they are this close to one of its points
+        raycaster.params.Points.threshold = (getBounds(object)?.maxDim ?? 1) * 0.005;
+        setModel(object);
+        onStatusRef.current?.({ state: 'ready' });
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        onStatusRef.current?.({ state: 'error', message: error.message });
       }
     };
+    load();
 
-    const handleLoaded = (object) => {
-      prepareModel(object);
-      setModel(object);
-      console.log('Model loaded successfully');
+    return () => {
+      controller.abort();
+      setModel(null);
+      if (loaded) disposeModel(loaded);
     };
-    const handleProgress = (progress) => {
-      console.log((progress.loaded / progress.total) * 100 + '% loaded');
-    };
-    const handleError = (error) => {
-      console.error('Error loading model:', error);
-    };
-
-    if (fileType === 'glb' || fileType === 'gltf') {
-      loader = new GLTFLoader();
-      loadWithAuth(loader, (gltf) => handleLoaded(gltf.scene), handleProgress, handleError);
-    } else if (fileType === 'obj') {
-      loader = new OBJLoader();
-      loadWithAuth(loader, handleLoaded, handleProgress, handleError);
-    } else if (fileType === 'ply') {
-      loader = new PLYLoader();
-      loadWithAuth(
-        loader,
-        (geometry) => {
-          const material = new THREE.MeshStandardMaterial({ color: 0x888888 });
-          const mesh = new THREE.Mesh(geometry, material);
-          geometry.computeVertexNormals();
-          handleLoaded(mesh);
-        },
-        handleProgress,
-        handleError
-      );
-    }
-  }, [url, fileType]);
+  }, [url, fileType, authToken, createModel, raycaster]);
 
   useEffect(() => {
     if (model) onLoadedRef.current?.(model);
@@ -244,13 +224,19 @@ function Model({ url, fileType, visible = true, transform, materialOverrides, on
 }
 
 // Annotation marker component
-function AnnotationMarker({ annotation, onClick, size = 0.05 }) {
+function AnnotationMarker({ annotation, size = 0.05 }) {
   const [hovered, setHovered] = useState(false);
+  const [pinned, setPinned] = useState(false); // tapping shows the text on touch screens
+  const isOpen = hovered || pinned;
 
   return (
     <group position={[annotation.coords.x, annotation.coords.y, annotation.coords.z]}>
       <mesh
-        onClick={() => onClick && onClick(annotation)}
+        onClick={(e) => {
+          if (e.delta > 4) return;
+          e.stopPropagation();
+          setPinned(!pinned);
+        }}
         onPointerOver={() => setHovered(true)}
         onPointerOut={() => setHovered(false)}
       >
@@ -258,12 +244,12 @@ function AnnotationMarker({ annotation, onClick, size = 0.05 }) {
         <meshStandardMaterial
           color={annotation.color || '#ff0000'}
           emissive={annotation.color || '#ff0000'}
-          emissiveIntensity={hovered ? 0.5 : 0.2}
+          emissiveIntensity={isOpen ? 0.5 : 0.2}
         />
       </mesh>
-      {hovered && annotation.text && (
-        <Html distanceFactor={10}>
-          <div className="bg-black bg-opacity-80 text-white px-3 py-2 rounded-lg text-sm whitespace-nowrap">
+      {isOpen && annotation.text && (
+        <Html zIndexRange={LABEL_Z_INDEX} style={{ pointerEvents: 'none' }}>
+          <div className="ml-3 w-max max-w-[16rem] bg-black/80 text-white px-3 py-2 rounded-lg text-sm break-words">
             <p className="font-semibold">{annotation.userId?.name || 'Unknown'}</p>
             <p>{annotation.text}</p>
           </div>
@@ -275,33 +261,50 @@ function AnnotationMarker({ annotation, onClick, size = 0.05 }) {
 
 // Camera controller component
 function CameraController({ onCameraChange, externalCamera, disabled = false, apiRef }) {
-  const { camera } = useThree();
+  const { camera, gl, scene } = useThree();
   const controlsRef = useRef();
-  const lastUpdateTime = useRef(Date.now());
+  const lastSentAt = useRef(0);
+  const sendTimer = useRef(null);
+  // True while the camera is moved by the app (someone else's view, fit, reset). Reporting those moves
+  // would send them back and forth between people, and pull everyone's view along when someone joins.
+  const isMovedByApp = useRef(false);
+
+  const readCamera = useCallback(() => {
+    const { target } = controlsRef.current;
+    return {
+      position: { x: camera.position.x, y: camera.position.y, z: camera.position.z },
+      target: { x: target.x, y: target.y, z: target.z }
+    };
+  }, [camera]);
+
+  const moveByApp = useCallback((move) => {
+    clearTimeout(sendTimer.current);
+    sendTimer.current = null;
+    isMovedByApp.current = true;
+    move(controlsRef.current);
+    controlsRef.current.update();
+    isMovedByApp.current = false;
+  }, []);
+
+  const applyCamera = useCallback(({ position, target }) => {
+    if (!controlsRef.current) return;
+    moveByApp((controls) => {
+      camera.position.set(position.x, position.y, position.z);
+      controls.target.set(target.x, target.y, target.z);
+    });
+  }, [camera, moveByApp]);
 
   useEffect(() => {
-    if (externalCamera && controlsRef.current) {
-      camera.position.set(
-        externalCamera.position.x,
-        externalCamera.position.y,
-        externalCamera.position.z
-      );
+    if (externalCamera) applyCamera(externalCamera);
+  }, [externalCamera, applyCamera]);
 
-      controlsRef.current.target.set(
-        externalCamera.target.x,
-        externalCamera.target.y,
-        externalCamera.target.z
-      );
+  useEffect(() => () => clearTimeout(sendTimer.current), []);
 
-      controlsRef.current.update();
-    }
-  }, [externalCamera, camera]);
-
-  // Expose "frame these bounds" so the viewer can fit the model on load and on reset
   useEffect(() => {
     if (!apiRef) return;
     apiRef.current = {
-      fit: (bounds) => {
+      // Frame these bounds, or show a saved view of them
+      fit: (bounds, savedCamera) => {
         const controls = controlsRef.current;
         if (!controls) return;
         const center = bounds ? new THREE.Vector3(...bounds.center) : new THREE.Vector3();
@@ -312,40 +315,43 @@ function CameraController({ onCameraChange, externalCamera, disabled = false, ap
         const distance = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.15;
         const direction = new THREE.Vector3(0.5, 0.4, 1).normalize();
 
-        camera.position.copy(center).addScaledVector(direction, distance);
         camera.near = distance / 100;
         camera.far = distance * 100;
         camera.updateProjectionMatrix();
-
-        controls.target.copy(center);
         controls.minDistance = radius * 0.1;
         controls.maxDistance = radius * 40;
-        controls.update();
+
+        moveByApp(() => {
+          camera.position.copy(center).addScaledVector(direction, distance);
+          controls.target.copy(center);
+        });
+        if (savedCamera) applyCamera(savedCamera);
+      },
+      getCamera: () => (controlsRef.current ? readCamera() : null),
+      // The browser clears the 3D canvas after showing it, so draw a fresh frame and copy it right away
+      snapshot: () => {
+        gl.render(scene, camera);
+        const copy = document.createElement('canvas');
+        copy.width = gl.domElement.width;
+        copy.height = gl.domElement.height;
+        const context = copy.getContext('2d');
+        context.fillStyle = SNAPSHOT_BACKGROUND;
+        context.fillRect(0, 0, copy.width, copy.height);
+        context.drawImage(gl.domElement, 0, 0);
+        return copy;
       }
     };
-  }, [apiRef, camera]);
+  }, [apiRef, camera, gl, scene, moveByApp, applyCamera, readCamera]);
 
+  // Report the person's own moves at most 10 times per second, always including the final position
   const handleChange = () => {
-    const now = Date.now();
-    if (now - lastUpdateTime.current > 100) { // Throttle to 10fps
-      lastUpdateTime.current = now;
-
-      if (onCameraChange && controlsRef.current) {
-        const cameraData = {
-          position: {
-            x: camera.position.x,
-            y: camera.position.y,
-            z: camera.position.z
-          },
-          target: {
-            x: controlsRef.current.target.x,
-            y: controlsRef.current.target.y,
-            z: controlsRef.current.target.z
-          }
-        };
-        onCameraChange(cameraData);
-      }
-    }
+    if (isMovedByApp.current || !onCameraChange || sendTimer.current) return;
+    const wait = Math.max(0, 100 - (Date.now() - lastSentAt.current));
+    sendTimer.current = setTimeout(() => {
+      sendTimer.current = null;
+      lastSentAt.current = Date.now();
+      if (controlsRef.current) onCameraChange(readCamera());
+    }, wait);
   };
 
   // makeDefault lets TransformControls pause orbiting while an object is dragged
@@ -452,7 +458,7 @@ function Measurements({ groups, markerSize }) {
         <Line points={group.vectors} color="#facc15" lineWidth={2} depthTest={false} renderOrder={998} />
       )}
       {group.label && (
-        <Html position={group.labelPosition} center style={{ pointerEvents: 'none' }}>
+        <Html position={group.labelPosition} center zIndexRange={LABEL_Z_INDEX} style={{ pointerEvents: 'none' }}>
           <div className="px-2 py-1 rounded-md bg-black/80 text-yellow-300 text-xs font-mono whitespace-nowrap border border-yellow-400/40">
             {group.label}
           </div>
@@ -485,6 +491,7 @@ function DrawingPicker({ apiRef, offset }) {
 
   useEffect(() => {
     const raycaster = new THREE.Raycaster();
+    raycaster.params.Points.threshold = offset; // for scans made of points
     const ndc = new THREE.Vector2();
 
     apiRef.current = {
@@ -527,17 +534,21 @@ function Strokes({ strokes }) {
 const Viewer3D = forwardRef(({
   url,
   fileType,
-  onAnnotationClick,
+  authToken,
+  createModel,
+  initialCamera = null,
   onCameraChange,
   externalCamera,
   sessionId,
-  userId,
+  offline = false,
+  canDraw = true,
   shapes = [],
   selectedObject = null,
   onSelectObject,
   onObjectTransform,
   onObjectTransforming,
   canEditScene = true,
+  editLockReason = '',
   isOwner = false,
   modelTransform,
   modelMaterial,
@@ -565,6 +576,7 @@ const Viewer3D = forwardRef(({
   const [myStroke, setMyStroke] = useState(null);
   const [bounds, setBounds] = useState(null);
   const [modelKey, setModelKey] = useState(null);
+  const [status, setStatus] = useState({ state: 'loading', progress: 0 }); // of the model download
   const [measurePoints, setMeasurePoints] = useState([]);
 
   useImperativeHandle(ref, () => ({
@@ -572,25 +584,34 @@ const Viewer3D = forwardRef(({
     resetCamera: () => {
       const current = modelRef.current ? getBounds(modelRef.current) : null;
       cameraApiRef.current?.fit(current ?? bounds);
-    }
+    },
+    getCamera: () => cameraApiRef.current?.getCamera() ?? null,
+    snapshot: () => cameraApiRef.current?.snapshot() ?? null
   }), [bounds]);
+
+  // Stop drawing if it becomes unavailable, e.g. when the connection drops
+  useEffect(() => {
+    if (!canDraw) setIsDrawing(false);
+  }, [canDraw]);
 
   // Start fresh whenever the measurement tool changes or is turned off
   useEffect(() => {
     setMeasurePoints([]);
   }, [measurementMode]);
 
+  const initialCameraRef = useRef(initialCamera);
+
   const handleModelLoaded = useCallback((object) => {
     modelRef.current = object;
     const modelBounds = getBounds(object);
     setBounds(modelBounds);
     setModelKey(object.uuid);
-    cameraApiRef.current?.fit(modelBounds);
+    cameraApiRef.current?.fit(modelBounds, initialCameraRef.current);
     onModelLoaded?.({ bounds: modelBounds, material: readMaterialInfo(object) });
   }, [onModelLoaded]);
 
   // Clicks on the model or a shape: place an annotation, add a measurement point, or select it
-  const handlePick = (objectId) => (e) => {
+  const pickObject = (objectId, e) => {
     // Ignore orbit drags and objects hidden by the layer toggles
     if (e.delta > 4 || !e.eventObject.visible) return;
     e.stopPropagation();
@@ -608,6 +629,11 @@ const Viewer3D = forwardRef(({
     }
     onSelectObject?.(objectId);
   };
+  // The 3D scene updates slightly later than the page, so its click handlers always call the newest
+  // version. Otherwise a quick click after "Annotate" would still select the object.
+  const pickObjectRef = useRef(pickObject);
+  pickObjectRef.current = pickObject;
+  const handlePick = (objectId) => (e) => pickObjectRef.current(objectId, e);
 
   const handlePointerMissed = () => {
     if (!annotationMode && !measurementMode) onSelectObject?.(null);
@@ -704,9 +730,14 @@ const Viewer3D = forwardRef(({
     sendDrawEnd(sessionId, stroke.id, stroke.points, stroke.color);
   };
 
+  useEffect(() => () => {
+    cancelAnimationFrame(strokeFrameRef.current);
+    clearTimeout(strokeRef.current?.timer);
+  }, []);
+
   // Receive drawings from other users
   useEffect(() => {
-    if (!sessionId) return;
+    if (!sessionId || offline) return;
 
     // New points of someone's in-progress stroke
     const handleUpdateStroke = ({ strokeId, points, color }) => {
@@ -740,11 +771,13 @@ const Viewer3D = forwardRef(({
       offSocketEvent('drawingSaved', handleDrawingSaved);
       offSocketEvent('drawingsCleared', handleDrawingsCleared);
     };
-  }, [sessionId]);
+  }, [sessionId, offline]);
 
   // Owner only; the server confirms by sending drawingsCleared to everyone
   const handleClearDrawings = () => {
-    clearDrawingsSocket(sessionId);
+    if (!confirm('Delete all drawings for everyone in this session?')) return;
+    if (offline) setStrokes([]);
+    else clearDrawingsSocket(sessionId);
   };
 
   const visibleLayers = { ...DEFAULT_LAYERS, ...layers };
@@ -778,6 +811,7 @@ const Viewer3D = forwardRef(({
       <div className="w-full h-full">
         <Canvas shadows onPointerMissed={handlePointerMissed}>
           <PerspectiveCamera makeDefault position={[0, 0, 5]} />
+          <StudioLight />
 
           <CameraController
             onCameraChange={onCameraChange}
@@ -803,17 +837,18 @@ const Viewer3D = forwardRef(({
           )}
 
           {/* Model */}
-          <Suspense fallback={<Loader />}>
-            <Model
-              url={url}
-              fileType={fileType}
-              visible={visibleLayers.models}
-              transform={modelTransform}
-              materialOverrides={modelMaterial}
-              onLoaded={handleModelLoaded}
-              onPick={handlePick(MODEL_ID)}
-            />
-          </Suspense>
+          <Model
+            url={url}
+            fileType={fileType}
+            authToken={authToken}
+            createModel={createModel}
+            visible={visibleLayers.models}
+            transform={modelTransform}
+            materialOverrides={modelMaterial}
+            onLoaded={handleModelLoaded}
+            onStatus={setStatus}
+            onPick={handlePick(MODEL_ID)}
+          />
 
           {/* Shapes */}
           {visibleLayers.shapes && shapes.map((shape) => (
@@ -830,7 +865,6 @@ const Viewer3D = forwardRef(({
               <AnnotationMarker
                 key={annotation._id}
                 annotation={annotation}
-                onClick={onAnnotationClick}
                 size={markerSize * 1.5}
               />
             ))}
@@ -856,6 +890,25 @@ const Viewer3D = forwardRef(({
         </Canvas>
       </div>
 
+      {status.state === 'loading' && (
+        <div className="absolute inset-0 flex items-center justify-center pointer-events-none" role="status">
+          <div className="text-center text-white">
+            <div className="w-14 h-14 border-4 border-white border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+            <p>{status.progress > 0 ? `Loading model... ${status.progress}%` : 'Loading model...'}</p>
+          </div>
+        </div>
+      )}
+
+      {status.state === 'error' && (
+        <div className="absolute inset-0 flex items-center justify-center p-6 pointer-events-none" role="alert">
+          <div className="max-w-sm text-center p-6 bg-dark-surface-primary/95 rounded-xl border border-dark-border-default shadow-2xl">
+            <AlertCircle className="w-10 h-10 text-red-400 mx-auto mb-3" />
+            <p className="font-semibold text-dark-text-primary mb-1">The model didn&apos;t load</p>
+            <p className="text-sm text-dark-text-secondary">{status.message}</p>
+          </div>
+        </div>
+      )}
+
       {/* Captures the pointer while drawing; strokes themselves are 3D lines in the scene */}
       {isDrawing && (
         <div
@@ -873,7 +926,7 @@ const Viewer3D = forwardRef(({
           <TransformIcon className="w-4 h-4 text-cosmic-400 shrink-0" />
           <p className="text-xs text-dark-text-secondary">
             {transformLocked ? (
-              <>{selectedLabel} is view-only for you. Ask the owner for editor access.</>
+              editLockReason
             ) : selectedLabel ? (
               <>
                 <span className="font-semibold text-dark-text-primary">{TRANSFORM_LABELS[transformMode].label}</span>
@@ -946,7 +999,8 @@ const Viewer3D = forwardRef(({
             <div className="p-3 space-y-2">
               <button
                 onClick={() => setIsDrawing(!isDrawing)}
-                className={`w-full px-4 py-2.5 rounded-lg transition-all duration-200 flex items-center justify-center space-x-2 font-medium ${
+                disabled={!canDraw}
+                className={`w-full px-4 py-2.5 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-all duration-200 flex items-center justify-center space-x-2 font-medium ${
                   isDrawing
                     ? 'bg-cosmic-600 text-white shadow-lg shadow-cosmic-600/30 ring-2 ring-cosmic-500/50'
                     : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'

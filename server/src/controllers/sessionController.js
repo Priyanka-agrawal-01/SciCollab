@@ -1,11 +1,20 @@
-import Session from '../models/Session.js';
+import Session, { ROLE_RANK } from '../models/Session.js';
 import Annotation from '../models/Annotation.js';
 import FileMetadata from '../models/FileMetadata.js';
 import Invitation from '../models/Invitation.js';
 import crypto from 'crypto';
+import { errorDetail } from '../middleware/errorHandler.js';
+import { getFrontendUrl } from '../config/origins.js';
 
-// Higher number = more access; accepting an invite never lowers someone's role
-const ROLE_RANK = { viewer: 1, editor: 2, owner: 3 };
+const MAX_NOTE_LENGTH = 5000;
+const MAX_INVITE_HOURS = 30 * 24;
+const MAX_INVITE_USES = 100;
+
+// Whole number within limits; anything else (missing, text, negative) becomes the fallback
+const toLimitedInteger = (value, fallback, max) => {
+  const number = Math.floor(Number(value));
+  return Number.isFinite(number) && number >= 1 ? Math.min(number, max) : fallback;
+};
 
 /**
  * Create new session
@@ -15,8 +24,8 @@ export const createSession = async (req, res) => {
   try {
     const { name, fileId, description, isPublic, frames } = req.body;
 
-    // Verify file exists
-    const file = await FileMetadata.findById(fileId);
+    // The model must be one of the user's own uploads
+    const file = await FileMetadata.findOne({ _id: fileId, uploadedBy: req.userId });
     if (!file) {
       return res.status(404).json({
         success: false,
@@ -56,7 +65,7 @@ export const createSession = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to create session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -68,6 +77,10 @@ export const createSession = async (req, res) => {
 export const getSession = async (req, res) => {
   try {
     const { id } = req.params;
+
+    // Opening a session link adds the person as a viewer
+    const added = await Session.addParticipant(id, req.userId);
+    if (added) console.log(`User ${req.userId} auto-joined session ${id}`);
 
     const session = await Session.findById(id)
       .populate('owner', 'name email')
@@ -81,18 +94,6 @@ export const getSession = async (req, res) => {
       });
     }
 
-    // Auto-add user as participant if not already
-    if (!session.isParticipant(req.userId)) {
-      session.participants.push({
-        userId: req.userId,
-        role: 'viewer',
-        joinedAt: new Date()
-      });
-      await session.save();
-      await session.populate('participants.userId', 'name email');
-      console.log(`User ${req.userId} auto-joined session ${id}`);
-    }
-
     res.json({
       success: true,
       data: {
@@ -104,7 +105,7 @@ export const getSession = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -121,6 +122,8 @@ export const getUserSessions = async (req, res) => {
         { 'participants.userId': req.userId }
       ]
     })
+      // The list doesn't need scene contents, which can be large
+      .select('-shapes -modelState -drawings -notes -annotations')
       .sort({ updatedAt: -1 })
       .populate('owner', 'name email')
       .populate('participants.userId', 'name email');
@@ -137,7 +140,7 @@ export const getUserSessions = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get sessions',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -149,7 +152,6 @@ export const getUserSessions = async (req, res) => {
 export const joinSession = async (req, res) => {
   try {
     const { id } = req.params;
-    const { role } = req.body;
 
     const session = await Session.findById(id);
 
@@ -176,21 +178,15 @@ export const joinSession = async (req, res) => {
       });
     }
 
-    // Add participant
-    session.participants.push({
-      userId: req.userId,
-      role: role || 'viewer',
-      joinedAt: new Date()
-    });
-
-    await session.save();
-    await session.populate('participants.userId', 'name email');
+    // Always joins as a viewer; more access needs an invitation from the owner
+    await Session.addParticipant(id, req.userId);
+    const joined = await Session.findById(id).populate('participants.userId', 'name email');
 
     res.json({
       success: true,
       message: 'Joined session successfully',
       data: {
-        session
+        session: joined
       }
     });
   } catch (error) {
@@ -198,7 +194,7 @@ export const joinSession = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to join session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -210,7 +206,7 @@ export const joinSession = async (req, res) => {
 export const saveSessionState = async (req, res) => {
   try {
     const { id } = req.params;
-    const { cameraState, annotations } = req.body;
+    const { cameraState } = req.body;
 
     const session = await Session.findById(id);
 
@@ -234,11 +230,6 @@ export const saveSessionState = async (req, res) => {
       session.cameraState = cameraState;
     }
 
-    // Update annotations reference
-    if (annotations) {
-      session.annotations = annotations;
-    }
-
     session.updatedAt = new Date();
     await session.save();
 
@@ -254,7 +245,7 @@ export const saveSessionState = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to save session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -276,15 +267,7 @@ export const getSessionAnnotations = async (req, res) => {
       });
     }
 
-    // Auto-add user as participant if not already
-    if (!session.isParticipant(req.userId)) {
-      session.participants.push({
-        userId: req.userId,
-        role: 'viewer',
-        joinedAt: new Date()
-      });
-      await session.save();
-    }
+    await Session.addParticipant(id, req.userId);
 
     const annotations = await Annotation.find({ sessionId: id })
       .sort({ createdAt: 1 })
@@ -302,7 +285,7 @@ export const getSessionAnnotations = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get annotations',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -332,11 +315,14 @@ export const deleteSession = async (req, res) => {
       });
     }
 
-    // Delete all annotations
-    await Annotation.deleteMany({ sessionId: id });
-
-    // Delete session
     await Session.findByIdAndDelete(id);
+    await Annotation.deleteMany({ sessionId: id });
+    await Invitation.deleteMany({ sessionId: id });
+
+    // Tell everyone who still has the session open, then close its live room
+    const io = req.app.get('io');
+    io?.to(id).emit('sessionDeleted', { sessionId: id, userId: req.userId.toString() });
+    io?.in(id).socketsLeave(id);
 
     res.json({
       success: true,
@@ -347,7 +333,7 @@ export const deleteSession = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to delete session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -361,10 +347,17 @@ export const addNote = async (req, res) => {
     const { id } = req.params;
     const { content } = req.body;
 
-    if (!content || !content.trim()) {
+    if (typeof content !== 'string' || !content.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Note content is required'
+      });
+    }
+
+    if (content.trim().length > MAX_NOTE_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Notes can be at most ${MAX_NOTE_LENGTH} characters`
       });
     }
 
@@ -409,7 +402,7 @@ export const addNote = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to add note',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -452,7 +445,7 @@ export const getNotes = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get notes',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -466,10 +459,17 @@ export const updateNote = async (req, res) => {
     const { id, noteId } = req.params;
     const { content } = req.body;
 
-    if (!content || !content.trim()) {
+    if (typeof content !== 'string' || !content.trim()) {
       return res.status(400).json({
         success: false,
         message: 'Note content is required'
+      });
+    }
+
+    if (content.trim().length > MAX_NOTE_LENGTH) {
+      return res.status(400).json({
+        success: false,
+        message: `Notes can be at most ${MAX_NOTE_LENGTH} characters`
       });
     }
 
@@ -519,7 +519,7 @@ export const updateNote = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to update note',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -573,7 +573,7 @@ export const deleteNote = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to delete note',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -604,11 +604,18 @@ export const createInvitation = async (req, res) => {
       });
     }
 
+    if (role && !['viewer', 'editor'].includes(role)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Role must be viewer or editor'
+      });
+    }
+
     // Generate secure random token
     const token = crypto.randomBytes(32).toString('hex');
 
     // Calculate expiration (default 7 days)
-    const hoursToExpire = expiresInHours || 168; // 7 days
+    const hoursToExpire = toLimitedInteger(expiresInHours, 168, MAX_INVITE_HOURS);
     const expiresAt = new Date(Date.now() + hoursToExpire * 60 * 60 * 1000);
 
     // Create invitation
@@ -616,16 +623,16 @@ export const createInvitation = async (req, res) => {
       token,
       sessionId: id,
       invitedBy: req.userId,
-      email,
+      email: typeof email === 'string' ? email : undefined,
       role: role || 'viewer',
       expiresAt,
-      maxUses: maxUses || 1
+      maxUses: toLimitedInteger(maxUses, 1, MAX_INVITE_USES)
     });
 
     await invitation.save();
 
     // Generate invitation URL
-    const inviteUrl = `${process.env.FRONTEND_URL}/join/${token}`;
+    const inviteUrl = `${getFrontendUrl(req)}/join/${token}`;
 
     res.status(201).json({
       success: true,
@@ -647,7 +654,7 @@ export const createInvitation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to create invitation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -660,70 +667,44 @@ export const joinViaInvitation = async (req, res) => {
   try {
     const { token } = req.params;
 
-    // Find invitation
-    const invitation = await Invitation.findOne({ token, isActive: true })
-      .populate('sessionId');
+    const invitation = await Invitation.findOne({ token });
+    let session = invitation && await Session.findById(invitation.sessionId);
 
-    if (!invitation) {
+    if (!session) {
       return res.status(404).json({
         success: false,
         message: 'Invalid or expired invitation'
       });
     }
 
-    // Check if invitation is valid
-    if (!invitation.isValid()) {
-      invitation.isActive = false;
-      await invitation.save();
-      
-      return res.status(400).json({
-        success: false,
-        message: 'Invitation has expired or reached maximum uses'
-      });
+    // Opening a link again (refresh, second tab) must not fail or use it up when it grants nothing new.
+    // Accepting an invite never lowers someone's role.
+    const currentRole = session.getUserRole(req.userId);
+    const grantsMore = !currentRole || ROLE_RANK[invitation.role] > ROLE_RANK[currentRole];
+
+    if (grantsMore) {
+      // Two requests from the same person at once (double click, page reload) count as one use
+      const claimed = await invitation.claimUse(req.userId)
+        || !!(await Invitation.exists({ _id: invitation._id, usedBy: req.userId }));
+      if (!claimed) {
+        return res.status(400).json({
+          success: false,
+          message: 'This invitation has expired or was already used. Ask the session owner for a new link.'
+        });
+      }
+
+      const added = await Session.addParticipant(session._id, req.userId, invitation.role);
+      if (!added) {
+        await Session.updateOne(
+          { _id: session._id },
+          { $set: { 'participants.$[mine].role': invitation.role } },
+          { arrayFilters: [{ 'mine.userId': req.userId }] }
+        );
+      }
+      session = await Session.findById(session._id);
     }
 
-    const session = invitation.sessionId;
-
-    if (!session) {
-      return res.status(404).json({
-        success: false,
-        message: 'Session not found'
-      });
-    }
-
-    const userId = req.userId.toString();
-    const existing = session.participants.filter(p => p.userId.toString() === userId);
-    let role = invitation.role;
-
-    if (existing.length === 0) {
-      // Add user to session
-      session.participants.push({
-        userId: req.userId,
-        role: invitation.role,
-        joinedAt: new Date()
-      });
-    } else {
-      // Already a participant: upgrade if the invite grants more access, never downgrade
-      const currentRole = existing.reduce(
-        (best, p) => (ROLE_RANK[p.role] > ROLE_RANK[best] ? p.role : best),
-        existing[0].role
-      );
-      role = ROLE_RANK[invitation.role] > ROLE_RANK[currentRole] ? invitation.role : currentRole;
-
-      // Keep a single entry for the user (older versions could add duplicates)
-      let kept = false;
-      session.participants = session.participants.filter(p => {
-        if (p.userId.toString() !== userId) return true;
-        if (kept) return false;
-        kept = true;
-        p.role = role;
-        return true;
-      });
-    }
-    await session.save();
-
-    // Mark invitation as used
-    await invitation.markUsed(req.userId);
+    const role = grantsMore ? invitation.role : currentRole;
 
     // Populate session data
     await session.populate('owner', 'name email');
@@ -742,7 +723,7 @@ export const joinViaInvitation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to join session',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -789,7 +770,7 @@ export const getSessionInvitations = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get invitations',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -815,7 +796,7 @@ export const revokeInvitation = async (req, res) => {
     const session = invitation.sessionId;
 
     // Only owner can revoke invitations
-    if (session.owner.toString() !== req.userId.toString()) {
+    if (session?.owner.toString() !== req.userId.toString()) {
       return res.status(403).json({
         success: false,
         message: 'Only session owner can revoke invitations'
@@ -834,7 +815,7 @@ export const revokeInvitation = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to revoke invitation',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };

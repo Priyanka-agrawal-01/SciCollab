@@ -10,73 +10,43 @@ import {
 } from '../controllers/fileController.js';
 import { authenticate } from '../middleware/auth.js';
 import { validateObjectId } from '../middleware/validation.js';
-import logger from '../utils/logger.js';
+import { gridFsStorage, getFileExtension, MODEL_TYPES } from '../utils/gridfsStorage.js';
 
 const router = express.Router();
 
-// Configure multer for memory storage
+const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB) || 100;
+
 const upload = multer({
-  storage: multer.memoryStorage(),
+  storage: gridFsStorage,
   limits: {
-    fileSize: (process.env.MAX_UPLOAD_MB || 500) * 1024 * 1024, // 500MB default
+    fileSize: MAX_UPLOAD_MB * 1024 * 1024,
     files: 1
   },
   fileFilter: (req, file, cb) => {
-    const allowedTypes = ['.glb', '.gltf', '.obj', '.fbx', '.stl', '.dae', '.ply', '.mtl'];
-    const ext = file.originalname.toLowerCase().substring(file.originalname.lastIndexOf('.'));
-    
-    if (allowedTypes.includes(ext)) {
-      cb(null, true);
-    } else {
-      cb(new Error(`File type not allowed. Allowed types: ${allowedTypes.join(', ')}`), false);
-    }
+    if (MODEL_TYPES[getFileExtension(file.originalname)]) return cb(null, true);
+    const error = new Error(`File type not supported. Supported: ${Object.keys(MODEL_TYPES).join(', ')}`);
+    error.status = 415;
+    cb(error);
   }
-});
+}).single('file');
 
-// Middleware to handle file upload with progress
-const uploadWithProgress = (req, res, next) => {
-  // Check database connection first
+// Turn upload problems into messages the person uploading can act on
+const handleUpload = (req, res, next) => {
   if (mongoose.connection.readyState !== 1) {
     return res.status(503).json({
       success: false,
       message: 'Database connection not ready. Please try again in a moment.'
     });
   }
-  
-  let progress = 0;
-  const fileSize = req.headers['content-length'] ? parseInt(req.headers['content-length']) : 0;
-  
-  // Log upload start
-  logger.info(`Starting file upload: ${req.file ? req.file.originalname : 'unknown'}`);
-  
-  // Progress tracking
-  req.on('data', (chunk) => {
-    progress += chunk.length;
-    const percent = Math.round((progress / fileSize) * 100);
-    if (percent % 10 === 0) { // Log every 10% progress
-      logger.info(`Upload progress: ${percent}%`);
+
+  upload(req, res, (err) => {
+    if (err?.code === 'LIMIT_FILE_SIZE') {
+      return res.status(413).json({
+        success: false,
+        message: `File too large. Maximum size is ${MAX_UPLOAD_MB} MB`
+      });
     }
-  });
-  
-  // Handle file upload
-  upload.single('file')(req, res, (err) => {
-    if (err) {
-      logger.error('File upload error:', err);
-      if (err.code === 'LIMIT_FILE_SIZE') {
-        return res.status(413).json({
-          success: false,
-          message: `File too large. Maximum size is ${process.env.MAX_UPLOAD_MB || 500}MB`
-        });
-      }
-      if (err.message.includes('File type not allowed')) {
-        return res.status(415).json({
-          success: false,
-          message: err.message
-        });
-      }
-      return next(err);
-    }
-    next();
+    next(err);
   });
 };
 
@@ -85,11 +55,7 @@ const uploadWithProgress = (req, res, next) => {
  * @desc    Upload 3D file
  * @access  Private
  */
-router.post('/upload', 
-  authenticate, 
-  uploadWithProgress, 
-  uploadFile
-);
+router.post('/upload', authenticate, handleUpload, uploadFile);
 
 /**
  * @route   GET /api/files/my-files

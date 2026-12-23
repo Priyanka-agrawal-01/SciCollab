@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Move, RotateCw, Maximize2, Palette, Ruler, Sun, Eye, Home, ChevronDown, ChevronUp, Box, Trash2, RotateCcw } from 'lucide-react';
+import { Move, RotateCw, Maximize2, Palette, Ruler, Sun, Eye, Home, ChevronDown, ChevronUp, Box, Trash2, RotateCcw, Link2, Unlink2 } from 'lucide-react';
 
 const LAYER_OPTIONS = [
   { key: 'models', label: 'Model' },
@@ -21,6 +21,8 @@ const ViewerControls = ({
   onLightingChange,
   onLayerToggle,
   onResetCamera,
+  shareView, // undefined hides the toggle
+  onToggleShareView,
   onSelectObject,
   onDeleteObject,
   objects = [],
@@ -68,15 +70,31 @@ const ViewerControls = ({
         
         {/* Quick Actions Bar */}
         <div className="bg-dark-surface-secondary/80 px-4 py-3 border-b border-dark-border-subtle">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold text-dark-text-primary tracking-wide">VIEWER CONTROLS</h3>
-            <button
-              onClick={onResetCamera}
-              className="p-1.5 rounded-lg bg-dark-surface-tertiary hover:bg-cosmic-600 text-dark-text-secondary hover:text-white transition-all duration-200"
-              title="Reset Camera View"
-            >
-              <Home className="w-4 h-4" />
-            </button>
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-semibold text-dark-text-primary whitespace-nowrap">VIEWER CONTROLS</h3>
+            <div className="flex items-center gap-1.5">
+              {shareView !== undefined && (
+                <button
+                  onClick={onToggleShareView}
+                  aria-pressed={shareView}
+                  className={`p-1.5 rounded-lg transition-all duration-200 ${
+                    shareView
+                      ? 'bg-cosmic-600/30 text-white ring-1 ring-cosmic-500/50'
+                      : 'bg-dark-surface-tertiary text-dark-text-secondary hover:text-white'
+                  }`}
+                  title={shareView ? 'Shared view is on: cameras move together. Click to look around on your own.' : 'Shared view is off. Click to move together with the others.'}
+                >
+                  {shareView ? <Link2 className="w-4 h-4" /> : <Unlink2 className="w-4 h-4" />}
+                </button>
+              )}
+              <button
+                onClick={onResetCamera}
+                className="p-1.5 rounded-lg bg-dark-surface-tertiary hover:bg-cosmic-600 text-dark-text-secondary hover:text-white transition-all duration-200"
+                title="Reset Camera View"
+              >
+                <Home className="w-4 h-4" />
+              </button>
+            </div>
           </div>
         </div>
 

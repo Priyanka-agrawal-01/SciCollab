@@ -9,7 +9,7 @@ export const handleValidationErrors = (req, res, next) => {
   if (!errors.isEmpty()) {
     return res.status(400).json({
       success: false,
-      message: 'Validation failed',
+      message: errors.array()[0].msg,
       errors: errors.array().map(err => ({
         field: err.path,
         message: err.msg
@@ -87,6 +87,9 @@ export const validateCreateSession = [
  * Validation rules for annotation creation
  */
 export const validateCreateAnnotation = [
+  body('sessionId')
+    .isMongoId().withMessage('Invalid session ID format'),
+
   body('coords.x')
     .notEmpty().withMessage('X coordinate is required')
     .isNumeric().withMessage('X must be a number'),

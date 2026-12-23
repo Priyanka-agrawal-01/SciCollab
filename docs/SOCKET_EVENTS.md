@@ -125,7 +125,7 @@ Send a chat message to the session.
 ---
 
 #### `sessionSave`
-Save the current session state (camera position, etc.).
+Save the view the session opens with. Owner and editors only; everything else is saved as it happens.
 
 **Payload:**
 ```javascript
@@ -220,11 +220,11 @@ Broadcast chat message to all session participants.
 **Payload:**
 ```javascript
 {
+  messageId: string,
   userId: string,
   user: {
     _id: string,
-    name: string,
-    email: string
+    name: string
   },
   message: string,
   timestamp: number
@@ -240,7 +240,8 @@ Broadcast when a user joins the session.
 ```javascript
 {
   userId: string,
-  user: UserObject,
+  user: { _id: string, name: string },
+  role: 'owner' | 'editor' | 'viewer',
   timestamp: number
 }
 ```
@@ -255,6 +256,19 @@ Broadcast when a user leaves the session.
 {
   userId: string,
   timestamp: number
+}
+```
+
+---
+
+#### `sessionDeleted`
+Broadcast when the owner deletes the session.
+
+**Payload:**
+```javascript
+{
+  sessionId: string,
+  userId: string
 }
 ```
 
@@ -337,7 +351,7 @@ socket.on('chatMessage', (data) => {
 - **Camera Movement**: Throttled to ~10fps (100ms intervals) to reduce network traffic
 - **Annotations**: Created immediately and broadcast to all users
 - **Chat**: Real-time with no throttling
-- **Reconnection**: Automatic with exponential backoff
+- **Reconnection**: Automatic. The client joins the session again and receives the saved state
 
 ## Security
 
@@ -346,9 +360,8 @@ socket.on('chatMessage', (data) => {
 - Annotations can only be modified by their creators or session owners
 - XSS protection applied to all text inputs (annotations, chat messages)
 
-## Rate Limiting
+## Limits
 
-The server implements rate limiting for socket events to prevent abuse:
-- Camera movements: Max 10 per second per user
-- Annotations: Max 5 per minute per user
-- Chat messages: Max 10 per minute per user
+- Chat messages: up to 2000 characters
+- Annotations: up to 1000 characters
+- The client sends camera movements at most 10 times per second. The server does not limit how often events are sent.

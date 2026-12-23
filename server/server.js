@@ -1,14 +1,11 @@
+// Loads .env first: the modules below read process.env while they are being imported
+import 'dotenv/config';
 import express from 'express';
 import http from 'http';
 import mongoose from 'mongoose';
 import cors from 'cors';
 import setupSocketServer from './src/socketServer.js';
 import helmet from 'helmet';
-import dotenv from 'dotenv';
-import rateLimit from 'express-rate-limit';
-
-// Load environment variables
-dotenv.config();
 
 // Import routes
 import authRoutes from './src/routes/authRoutes.js';
@@ -18,6 +15,7 @@ import annotationRoutes from './src/routes/annotationRoutes.js';
 
 // Import middleware
 import { errorHandler, notFound } from './src/middleware/errorHandler.js';
+import { apiLimiter, uploadLimiter } from './src/middleware/rateLimits.js';
 
 // Import socket handlers
 import { initializeSocketHandlers } from './src/sockets/sessionSocket.js';
@@ -27,9 +25,23 @@ import { initializeShapeHandlers } from './src/sockets/shapes.js';
 // Import logger
 import logger from './src/utils/logger.js';
 import { maskMongoUri } from './src/utils/maskUri.js';
+import { corsOrigin, getFrontendUrls } from './src/config/origins.js';
+import { findEnvProblems } from './src/config/env.js';
+
+// Refuse to start with settings that would be insecure or leave the site unusable
+const envProblems = findEnvProblems();
+if (envProblems.length) {
+  envProblems.forEach(problem => console.error(`Configuration problem: ${problem}`));
+  process.exit(1);
+}
 
 // Initialize express app
 const app = express();
+
+// Behind a hosting provider's proxy every visitor looks like the proxy, so read the real address from
+// X-Forwarded-For. TRUST_PROXY is the number of proxies in front of the server.
+const trustedProxies = Number(process.env.TRUST_PROXY ?? (process.env.NODE_ENV === 'production' ? 1 : 0));
+app.set('trust proxy', Number.isInteger(trustedProxies) && trustedProxies >= 0 ? trustedProxies : 0);
 
 // Create HTTP server
 const server = http.createServer(app);
@@ -50,30 +62,7 @@ app.use(helmet());
 
 // CORS configuration
 const corsOptions = {
-  origin: function (origin, callback) {
-    // Allow requests with no origin (mobile apps, curl, etc.)
-    if (!origin) return callback(null, true);
-    
-    // In development, allow any localhost port
-    if (process.env.NODE_ENV !== 'production') {
-      if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
-        return callback(null, true);
-      }
-    }
-    
-    // In production, only allow configured frontend URL
-    const allowedOrigins = [
-      process.env.FRONTEND_URL,
-      'http://localhost:5173',
-      'http://localhost:5174'
-    ].filter(Boolean);
-    
-    if (allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(new Error('Not allowed by CORS'));
-    }
-  },
+  origin: corsOrigin,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization']
@@ -87,26 +76,8 @@ app.options('*', cors(corsOptions));
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ extended: true, limit: '10mb' }));
 
-// Rate limiting (more lenient in development)
-const limiter = rateLimit({
-  windowMs: 15 * 60 * 1000, // 15 minutes
-  max: process.env.NODE_ENV === 'production' ? 100 : 1000, // 1000 in dev, 100 in prod
-  message: 'Too many requests from this IP, please try again later.',
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
-app.use('/api/', limiter);
-
-// Upload rate limiting (more restrictive)
-const uploadLimiter = rateLimit({
-  windowMs: 60 * 60 * 1000, // 1 hour
-  max: process.env.NODE_ENV === 'production' ? 10 : 50, // 50 in dev, 10 in prod
-  message: 'Too many file uploads, please try again later.',
-  standardHeaders: true,
-  legacyHeaders: false,
-});
-
+// Rate limiting (login and sign-up have their own stricter limits in authRoutes)
+app.use('/api/', apiLimiter);
 app.use('/api/files/upload', uploadLimiter);
 
 // Health check
@@ -114,6 +85,7 @@ app.get('/health', (req, res) => {
   res.json({ 
     success: true, 
     message: 'Server is running',
+    database: mongoose.connection.readyState === 1 ? 'connected' : 'disconnected',
     timestamp: new Date().toISOString()
   });
 });
@@ -136,10 +108,7 @@ const connectDB = async () => {
     const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/vizdb';
     console.log('Connecting to MongoDB:', maskMongoUri(mongoUri));
     
-    await mongoose.connect(mongoUri, {
-      useNewUrlParser: true,
-      useUnifiedTopology: true
-    });
+    await mongoose.connect(mongoUri);
     logger.info('MongoDB connected successfully');
   } catch (error) {
     logger.error('MongoDB connection error:', error);
@@ -165,31 +134,33 @@ server.listen(PORT, () => {
   logger.info(`Server running on port ${PORT}`);
   logger.info(`API URL: http://localhost:${PORT}/api`);
   logger.info(`Environment: ${process.env.NODE_ENV || 'development'}`);
-  logger.info(`Frontend URL: ${process.env.FRONTEND_URL || 'http://localhost:5173'}`);
+  logger.info(`Frontend URL: ${getFrontendUrls().join(', ') || 'any localhost address (development)'}`);
 });
 
-// Graceful shutdown
-process.on('SIGTERM', () => {
-  logger.info('SIGTERM signal received: closing HTTP server');
-  server.close(() => {
-    logger.info('HTTP server closed');
-    mongoose.connection.close(false, () => {
-      logger.info('MongoDB connection closed');
-      process.exit(0);
-    });
-  });
-});
+// Graceful shutdown: hosts send SIGTERM before replacing the server with a new version
+let isShuttingDown = false;
+const shutdown = async (signal) => {
+  if (isShuttingDown) return;
+  isShuttingDown = true;
+  logger.info(`${signal} received: shutting down`);
 
-process.on('SIGINT', () => {
-  logger.info('SIGINT signal received: closing HTTP server');
-  server.close(() => {
-    logger.info('HTTP server closed');
-    mongoose.connection.close(false, () => {
-      logger.info('MongoDB connection closed');
-      process.exit(0);
-    });
-  });
-});
+  // Don't hang forever if a connection refuses to close
+  setTimeout(() => process.exit(1), 10000).unref();
+
+  try {
+    // Disconnects live sessions (browsers reconnect to the new server) and closes the HTTP server
+    await io.close();
+    await mongoose.connection.close();
+    logger.info('Shutdown complete');
+    process.exit(0);
+  } catch (error) {
+    logger.error('Shutdown error:', error);
+    process.exit(1);
+  }
+};
+
+process.on('SIGTERM', () => shutdown('SIGTERM'));
+process.on('SIGINT', () => shutdown('SIGINT'));
 
 // Vercel Serverless Configuration: Disable default body parser to allow multer to handle multipart/form-data uploads
 export const config = {
@@ -197,5 +168,7 @@ export const config = {
     bodyParser: false,
   },
 };
+
+export { server, io };
 
 export default app;

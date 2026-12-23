@@ -1,56 +1,63 @@
 import { io } from 'socket.io-client';
+import { isDemoSession } from './demoData';
 
-const SOCKET_URL = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
+const SOCKET_URL = (import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000').replace(/\/+$/, '');
 
 let socket = null;
+let socketToken = null;
+let activeSessionId = null; // session to re-enter after a lost connection
+let joinedSessionId = null; // session the server has confirmed we are in
 
 /**
  * Initialize socket connection
  */
 export const initSocket = (token) => {
-  if (!token) {
-    console.error('No token provided for socket connection');
-    return null;
-  }
+  if (!token) return null;
 
-  if (socket && socket.connected) {
+  // Reuse the connection, also while it is still connecting
+  if (socket && socketToken === token) {
+    if (socket.disconnected && !socket.active) socket.connect();
     return socket;
   }
+  disconnectSocket();
 
+  socketToken = token;
   socket = io(SOCKET_URL, {
     auth: {
       token
     },
     transports: ['websocket', 'polling'],
+    // Keep trying: a sleeping or redeploying server can take a minute to come back
     reconnection: true,
     reconnectionDelay: 1000,
-    reconnectionAttempts: 5
+    reconnectionDelayMax: 10000
   });
 
+  // The server forgets which session a connection was in, so enter it again on every (re)connect
   socket.on('connect', () => {
-    console.log('Socket connected:', socket.id);
+    if (activeSessionId) socket.emit('joinSession', { sessionId: activeSessionId });
   });
 
-  socket.on('disconnect', (reason) => {
-    console.log('Socket disconnected:', reason);
+  socket.on('sessionJoined', ({ session }) => {
+    joinedSessionId = session._id;
   });
 
-  socket.on('error', (error) => {
-    console.error('Socket error:', error);
+  socket.on('disconnect', () => {
+    joinedSessionId = null;
   });
 
   socket.on('connect_error', (error) => {
-    console.error('Socket connection error:', error);
+    console.warn('Socket connection error:', error.message);
   });
 
   return socket;
 };
 
-/**
- * Get current socket instance
- */
-export const getSocket = () => {
-  return socket;
+// Only send while the server has us in the session. The page pauses editing until then, because
+// changes queued while offline would arrive before we are back in the session and be refused.
+// Demo sessions are never joined, so nothing is sent for them.
+const send = (event, payload) => {
+  if (socket?.connected && joinedSessionId === payload.sessionId) socket.emit(event, payload);
 };
 
 /**
@@ -60,6 +67,8 @@ export const disconnectSocket = () => {
   if (socket) {
     socket.disconnect();
     socket = null;
+    socketToken = null;
+    joinedSessionId = null;
   }
 };
 
@@ -67,35 +76,33 @@ export const disconnectSocket = () => {
  * Join a session
  */
 export const joinSession = (sessionId) => {
-  if (!socket) {
-    console.error('Socket not initialized');
-    return;
-  }
-  socket.emit('joinSession', { sessionId });
+  if (!socket || isDemoSession(sessionId)) return;
+  activeSessionId = sessionId;
+  // While still connecting, the connect handler joins
+  if (socket.connected) socket.emit('joinSession', { sessionId });
 };
 
 /**
  * Leave a session
  */
 export const leaveSession = (sessionId) => {
-  if (!socket) return;
-  socket.emit('leaveSession', { sessionId });
+  if (activeSessionId === sessionId) activeSessionId = null;
+  if (joinedSessionId === sessionId) joinedSessionId = null;
+  if (socket?.connected && !isDemoSession(sessionId)) socket.emit('leaveSession', { sessionId });
 };
 
 /**
  * Send camera movement
  */
 export const sendCameraMove = (sessionId, camera) => {
-  if (!socket) return;
-  socket.emit('cameraMove', { sessionId, camera });
+  send('cameraMove', { sessionId, camera });
 };
 
 /**
  * Add annotation
  */
 export const addAnnotation = (sessionId, coords, text, color, type) => {
-  if (!socket) return;
-  socket.emit('annotationAdd', {
+  send('annotationAdd', {
     sessionId,
     coords,
     text,
@@ -105,136 +112,78 @@ export const addAnnotation = (sessionId, coords, text, color, type) => {
 };
 
 /**
- * Update annotation
- */
-export const updateAnnotation = (annotationId, text, color) => {
-  if (!socket) return;
-  socket.emit('annotationUpdate', {
-    annotationId,
-    text,
-    color
-  });
-};
-
-/**
- * Delete annotation
- */
-export const deleteAnnotation = (annotationId) => {
-  if (!socket) return;
-  socket.emit('annotationDelete', { annotationId });
-};
-
-/**
  * Send chat message
  */
 export const sendChatMessage = (sessionId, message) => {
-  if (!socket) return;
-  socket.emit('chatMessage', { sessionId, message });
+  send('chatMessage', { sessionId, message });
 };
 
 /**
  * Save session state
  */
 export const saveSession = (sessionId, cameraState) => {
-  if (!socket) return;
-  socket.emit('sessionSave', { sessionId, cameraState });
+  send('sessionSave', { sessionId, cameraState });
 };
 
 /**
  * Send new points of an in-progress stroke (real-time); points are [x, y, z] in model space
  */
 export const sendDrawStroke = (sessionId, strokeId, points, color) => {
-  if (!socket) return;
-  socket.emit('drawStroke', { sessionId, strokeId, points, color });
+  send('drawStroke', { sessionId, strokeId, points, color });
 };
 
 /**
  * Send the finished stroke (saved to DB)
  */
 export const sendDrawEnd = (sessionId, strokeId, path, color) => {
-  if (!socket) return;
-  socket.emit('drawEnd', { sessionId, strokeId, path, color });
+  send('drawEnd', { sessionId, strokeId, path, color });
 };
 
 /**
  * Clear all drawings (owner only)
  */
 export const clearDrawings = (sessionId) => {
-  if (!socket) return;
-  socket.emit('clearDrawings', { sessionId });
+  send('clearDrawings', { sessionId });
 };
 
 /**
  * Update the shared model transform or material overrides
  */
 export const updateModel = (sessionId, changes) => {
-  if (!socket) return;
-  socket.emit('modelUpdate', { sessionId, changes });
+  send('modelUpdate', { sessionId, changes });
 };
 
 /**
  * Add a shape to the session (saved and sent to everyone else)
  */
 export const addShape = (sessionId, shape) => {
-  if (!socket) return;
-  socket.emit('shapeAdd', { sessionId, shape });
+  send('shapeAdd', { sessionId, shape });
 };
 
 /**
  * Update a shape's transform, material or name
  */
 export const updateShape = (sessionId, shapeId, changes) => {
-  if (!socket) return;
-  socket.emit('shapeUpdate', { sessionId, shapeId, changes });
+  send('shapeUpdate', { sessionId, shapeId, changes });
 };
 
 /**
  * Delete a shape from the session
  */
 export const deleteShape = (sessionId, shapeId) => {
-  if (!socket) return;
-  socket.emit('shapeDelete', { sessionId, shapeId });
+  send('shapeDelete', { sessionId, shapeId });
 };
 
 /**
  * Subscribe to socket events
  */
 export const onSocketEvent = (event, callback) => {
-  if (!socket) return;
-  socket.on(event, callback);
+  socket?.on(event, callback);
 };
 
 /**
  * Unsubscribe from socket events
  */
 export const offSocketEvent = (event, callback) => {
-  if (!socket) return;
-  if (callback) {
-    socket.off(event, callback);
-  } else {
-    socket.off(event);
-  }
-};
-
-export default {
-  initSocket,
-  getSocket,
-  disconnectSocket,
-  joinSession,
-  leaveSession,
-  sendCameraMove,
-  addAnnotation,
-  updateAnnotation,
-  deleteAnnotation,
-  sendChatMessage,
-  saveSession,
-  sendDrawStroke,
-  sendDrawEnd,
-  clearDrawings,
-  addShape,
-  updateShape,
-  deleteShape,
-  updateModel,
-  onSocketEvent,
-  offSocketEvent
+  socket?.off(event, callback);
 };

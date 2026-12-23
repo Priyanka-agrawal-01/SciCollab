@@ -1,16 +1,15 @@
 import { Server } from 'socket.io';
+import { corsOrigin } from './config/origins.js';
 
 const setupSocketServer = (server) => {
   const io = new Server(server, {
     cors: {
-      origin: process.env.FRONTEND_URL || 'http://localhost:5173',
+      origin: corsOrigin,
       methods: ['GET', 'POST'],
       credentials: true
     },
     transports: ['websocket', 'polling']
   });
-
-  console.log('Socket.IO server initialized');
 
   return { io };
 };

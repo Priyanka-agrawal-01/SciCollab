@@ -2,6 +2,7 @@ import express from 'express';
 import { register, login, getProfile, verifyToken } from '../controllers/authController.js';
 import { authenticate } from '../middleware/auth.js';
 import { validateRegister, validateLogin } from '../middleware/validation.js';
+import { loginLimiter, registerLimiter } from '../middleware/rateLimits.js';
 
 const router = express.Router();
 
@@ -10,14 +11,14 @@ const router = express.Router();
  * @desc    Register new user
  * @access  Public
  */
-router.post('/register', validateRegister, register);
+router.post('/register', registerLimiter, validateRegister, register);
 
 /**
  * @route   POST /api/auth/login
  * @desc    Login user
  * @access  Public
  */
-router.post('/login', validateLogin, login);
+router.post('/login', loginLimiter, validateLogin, login);
 
 /**
  * @route   GET /api/auth/me

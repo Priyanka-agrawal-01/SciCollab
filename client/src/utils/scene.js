@@ -7,3 +7,11 @@ export const DEFAULT_SHAPE_MATERIAL = {
   metalness: 0.3,
   roughness: 0.5
 };
+
+// Model files the viewer can open; the server accepts the same list
+export const MODEL_FILE_TYPES = ['.glb', '.gltf', '.obj', '.ply', '.stl'];
+
+export const MAX_UPLOAD_MB = 100;
+
+// How strongly models and shapes reflect the studio light in the viewer
+export const REFLECTION_STRENGTH = 0.4;

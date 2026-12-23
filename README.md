@@ -12,7 +12,7 @@ Multiple users can explore, annotate, and discuss 3D models together — like Go
 - **Real-time**: WebSocket collaboration
 
 ## Features
-- ✅ Upload & stream `.glb/.gltf/.obj/.ply` 3D models
+- ✅ Upload & stream `.glb/.gltf/.obj/.ply/.stl` 3D models
 - ✅ Real-time multi-user collaboration
 - ✅ Camera synchronization across clients
 - ✅ 3D annotations & text notes with raycasting
@@ -56,7 +56,7 @@ docker-compose up --build
 ### Manual Setup
 
 #### Prerequisites
-- Node.js 18+ 
+- Node.js 20.19+ 
 - MongoDB 5.0+
 - npm or yarn
 
@@ -86,7 +86,7 @@ npm run dev
 ## Example Flow
 
 1. **Register/Login** - Create an account or login
-2. **Upload Model** - Upload a `.glb`, `.obj`, or `.ply` file
+2. **Upload Model** - Upload a `.glb`, `.gltf`, `.obj`, `.ply`, or `.stl` file
 3. **Create Session** - Start a new collaboration session
 4. **Invite Users** - Share the session link with collaborators
 5. **Collaborate** - Move camera, add annotations, chat in real-time
@@ -164,23 +164,18 @@ MAX_UPLOAD_MB=100
 
 ### Client (.env)
 ```
-VITE_API_URL=http://localhost:5000
+VITE_API_URL=http://localhost:5000/api
 VITE_SOCKET_URL=http://localhost:5000
 ```
 
 ## Testing
 
 ```bash
-# Backend tests
-cd server
+# Server tests. MongoDB must be running; they use their own scicollab_test_* databases
 npm test
 
-# Frontend tests
-cd client
-npm test
-
-# Integration tests
-npm run test:integration
+# Check the client code for mistakes
+npm run lint
 ```
 
 ## Performance Targets
@@ -209,7 +204,6 @@ npm run test:integration
 - [ ] WebGPU rendering for larger datasets
 - [ ] Voice/video collaboration (WebRTC)
 - [ ] Annotation filtering and search
-- [ ] Distance measurement tools
 - [ ] OAuth integration (Google, GitHub)
 - [ ] Session replay with timeline
 - [ ] VR/AR support

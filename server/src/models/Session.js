@@ -1,5 +1,8 @@
 import mongoose from 'mongoose';
 
+// Higher number = more access
+export const ROLE_RANK = { viewer: 1, editor: 2, owner: 3 };
+
 const participantSchema = new mongoose.Schema({
   userId: {
     type: mongoose.Schema.Types.ObjectId,
@@ -180,6 +183,7 @@ const sessionSchema = new mongoose.Schema({
 // Index for faster queries
 sessionSchema.index({ owner: 1, createdAt: -1 });
 sessionSchema.index({ 'participants.userId': 1 });
+sessionSchema.index({ fileId: 1 });
 
 // Id of a ref that may or may not be populated (a populated doc's toString() is not its id)
 const refId = (ref) => (ref && ref._id ? ref._id : ref)?.toString();
@@ -189,18 +193,44 @@ sessionSchema.methods.isParticipant = function(userId) {
   return this.participants.some(p => refId(p.userId) === userId.toString());
 };
 
-// Method to get user role in session
+// Method to get user role in session (the highest one, if older data lists the user twice)
 sessionSchema.methods.getUserRole = function(userId) {
-  const participant = this.participants.find(p => refId(p.userId) === userId.toString());
-  return participant ? participant.role : null;
+  if (refId(this.owner) === userId.toString()) return 'owner';
+  return this.participants
+    .filter(p => refId(p.userId) === userId.toString())
+    .reduce((best, p) => (ROLE_RANK[p.role] > (ROLE_RANK[best] || 0) ? p.role : best), null);
 };
 
 // Method to check if user can edit
 sessionSchema.methods.canEdit = function(userId) {
-  if (refId(this.owner) === userId.toString()) return true;
-  const role = this.getUserRole(userId);
-  return role === 'editor' || role === 'owner';
+  return ROLE_RANK[this.getUserRole(userId)] >= ROLE_RANK.editor;
 };
+
+// Add a user once, even when several requests from the same page load arrive together.
+// Resolves to true if the user was added, false if they were already in the session.
+sessionSchema.statics.addParticipant = async function(sessionId, userId, role = 'viewer') {
+  const result = await this.updateOne(
+    { _id: sessionId, 'participants.userId': { $ne: userId } },
+    { $push: { participants: { userId, role, joinedAt: new Date() } } }
+  );
+  return result.modifiedCount === 1;
+};
+
+// Older versions could add the same person several times: send each person once, with their highest role
+sessionSchema.set('toJSON', {
+  transform: (doc, ret) => {
+    if (!Array.isArray(ret.participants)) return ret;
+    const byUser = new Map();
+    for (const participant of ret.participants) {
+      const id = refId(participant.userId);
+      if (!id) continue; // the account no longer exists
+      const seen = byUser.get(id);
+      if (!seen || ROLE_RANK[participant.role] > ROLE_RANK[seen.role]) byUser.set(id, participant);
+    }
+    ret.participants = [...byUser.values()];
+    return ret;
+  }
+});
 
 const Session = mongoose.model('Session', sessionSchema);
 

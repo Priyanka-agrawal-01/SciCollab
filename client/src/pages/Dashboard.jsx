@@ -1,14 +1,27 @@
-import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useState, useEffect, useCallback } from 'react';
+import { Link, useNavigate } from 'react-router-dom';
 import { Upload, Plus, Folder, Users, Calendar, Trash2, Key, Copy, Check } from 'lucide-react';
 import Navbar from '../components/Navbar';
 import CosmicBackground from '../components/CosmicBackground';
-import { fileAPI, sessionAPI } from '../utils/api';
+import { fileAPI, getErrorMessage, sessionAPI } from '../utils/api';
+import { copyText } from '../utils/clipboard';
+import { MAX_UPLOAD_MB, MODEL_FILE_TYPES } from '../utils/scene';
 import useAuthStore from '../store/authStore';
 import toast from 'react-hot-toast';
-import axios from 'axios';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const formatFileSize = (bytes) => {
+  if (bytes < 1024) return bytes + ' B';
+  if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
+  return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
+};
+
+const formatDate = (date) => {
+  return new Date(date).toLocaleDateString('en-US', {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric'
+  });
+};
 
 const Dashboard = () => {
   const navigate = useNavigate();
@@ -16,6 +29,8 @@ const Dashboard = () => {
   const [files, setFiles] = useState([]);
   const [sessions, setSessions] = useState([]);
   const [isLoading, setIsLoading] = useState(true);
+  const [loadError, setLoadError] = useState('');
+  const [isCreating, setIsCreating] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [isUploading, setIsUploading] = useState(false);
   const [showCreateSession, setShowCreateSession] = useState(false);
@@ -24,48 +39,45 @@ const Dashboard = () => {
   const [inviteToken, setInviteToken] = useState('');
   const [isJoining, setIsJoining] = useState(false);
   const [copiedInvite, setCopiedInvite] = useState(null);
-  const [generatingInvite, setGeneratingInvite] = useState(false);
+  const [generatingInvite, setGeneratingInvite] = useState(null); // id of the session a link is being created for
 
-  useEffect(() => {
-    loadDashboardData();
-  }, []);
-
-  const loadDashboardData = async () => {
+  const loadDashboardData = useCallback(async () => {
     try {
       setIsLoading(true);
+      setLoadError('');
       const [filesRes, sessionsRes] = await Promise.all([
         fileAPI.getMyFiles(),
         sessionAPI.getMySessions()
       ]);
-      
-      const sessions = sessionsRes.data.data.sessions || [];
       setFiles(filesRes.data.data.files || []);
-      setSessions(sessions);
-      
-      // Debug: Log user and session data
-      console.log('Current User:', user);
-      console.log('Sessions:', sessions);
-      sessions.forEach(session => {
-        const isOwner = session.owner === user?._id || session.owner?._id === user?._id;
-        console.log(`Session "${session.name}" - Owner: ${session.owner?._id || session.owner}, User: ${user?._id}, Can Delete: ${isOwner}`);
-      });
+      setSessions(sessionsRes.data.data.sessions || []);
     } catch (error) {
-      toast.error('Failed to load dashboard data');
-      console.error(error);
+      setLoadError(getErrorMessage(error, 'Failed to load your files and sessions'));
     } finally {
       setIsLoading(false);
     }
-  };
+  }, []);
+
+  useEffect(() => {
+    loadDashboardData();
+  }, [loadDashboardData]);
+
+  const isSessionOwner = (session) => (session.owner?._id || session.owner) === user?._id;
 
   const handleFileUpload = async (e) => {
     const file = e.target.files[0];
+    e.target.value = ''; // so choosing the same file again works, e.g. after a failed upload
     if (!file) return;
 
-    const allowedTypes = ['.glb', '.gltf', '.obj', '.ply'];
     const fileExt = '.' + file.name.split('.').pop().toLowerCase();
-    
-    if (!allowedTypes.includes(fileExt)) {
-      toast.error(`File type not supported. Allowed: ${allowedTypes.join(', ')}`);
+
+    if (!MODEL_FILE_TYPES.includes(fileExt)) {
+      toast.error(`File type not supported. Allowed: ${MODEL_FILE_TYPES.join(', ')}`);
+      return;
+    }
+
+    if (file.size > MAX_UPLOAD_MB * 1024 * 1024) {
+      toast.error(`This file is ${formatFileSize(file.size)}. The maximum is ${MAX_UPLOAD_MB} MB.`);
       return;
     }
 
@@ -80,41 +92,42 @@ const Dashboard = () => {
         setUploadProgress(progress);
       });
 
+      const uploaded = response.data.data.file;
       toast.success('File uploaded successfully!');
-      setFiles([response.data.data.file, ...files]);
-      setUploadProgress(0);
+      setFiles((prev) => [uploaded, ...prev]);
+
+      // Continue with the next step: a session for the new model
+      setSelectedFile(uploaded);
+      setSessionName((prev) => prev || file.name.replace(/\.[^.]+$/, '').slice(0, 100));
+      setShowCreateSession(true);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Upload failed');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Upload failed'));
     } finally {
       setIsUploading(false);
     }
   };
 
   const handleCreateSession = async () => {
+    if (isCreating) return;
     if (!selectedFile || !sessionName.trim()) {
       toast.error('Please select a file and enter a session name');
       return;
     }
 
     try {
+      setIsCreating(true);
       const response = await sessionAPI.create({
-        name: sessionName,
+        name: sessionName.trim(),
         fileId: selectedFile._id,
         isPublic: false
       });
 
       toast.success('Session created successfully!');
       const newSession = response.data.data.session;
-      setSessions([newSession, ...sessions]);
-      setShowCreateSession(false);
-      setSessionName('');
-      setSelectedFile(null);
-      
       navigate(`/session/${newSession._id}`);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to create session');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Failed to create session'));
+      setIsCreating(false);
     }
   };
 
@@ -124,10 +137,10 @@ const Dashboard = () => {
     try {
       await fileAPI.delete(fileId);
       toast.success('File deleted');
-      setFiles(files.filter(f => f._id !== fileId));
+      setFiles((prev) => prev.filter(f => f._id !== fileId));
+      if (selectedFile?._id === fileId) setSelectedFile(null);
     } catch (error) {
-      toast.error('Failed to delete file');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Failed to delete file'));
     }
   };
 
@@ -137,59 +150,42 @@ const Dashboard = () => {
       return;
     }
 
+    // Accept the full link (http://.../join/abc123) or just the code at the end
+    const code = inviteToken.trim().split('/join/').pop().replace(/[/?#].*$/, '');
+
     try {
       setIsJoining(true);
-      
-      // Extract token from URL if full URL is pasted
-      let tokenToUse = inviteToken.trim();
-      if (tokenToUse.includes('/join/')) {
-        // Extract token from URL like: http://localhost:5173/join/abc123...
-        tokenToUse = tokenToUse.split('/join/').pop();
-      }
-      
-      const token = localStorage.getItem('token');
-      const response = await axios.post(
-        `${API_URL}/sessions/join/${tokenToUse}`,
-        {},
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-
-      const session = response.data.data.session;
+      const { data } = await sessionAPI.acceptInvite(code);
+      const session = data.data.session;
       toast.success(`Joined session: ${session.name}`);
       navigate(`/session/${session._id}`);
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Invalid or expired invitation token');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Invalid or expired invitation'));
     } finally {
       setIsJoining(false);
     }
   };
 
+  // Quick single-use viewer link; the Invite dialog inside the session has more options
   const handleGenerateInvite = async (sessionId) => {
     if (generatingInvite) return;
-    
+
     try {
-      setGeneratingInvite(true);
-      const response = await axios.post(
-        `${API_URL}/sessions/${sessionId}/invite`,
-        {},
-        {
-          headers: {
-            'Authorization': `Bearer ${localStorage.getItem('token')}`
-          }
-        }
-      );
-      
-      const inviteUrl = `${window.location.origin}/join/${response.data.data.token}`;
-      await navigator.clipboard.writeText(inviteUrl);
-      setCopiedInvite(sessionId);
-      toast.success('Invite link copied to clipboard!');
-      setTimeout(() => setCopiedInvite(null), 2000);
+      setGeneratingInvite(sessionId);
+      const { data } = await sessionAPI.createInvite(sessionId);
+      const { inviteUrl } = data.data.invitation;
+
+      if (await copyText(inviteUrl)) {
+        setCopiedInvite(sessionId);
+        toast.success('Viewer invite link for one person copied!');
+        setTimeout(() => setCopiedInvite(null), 2000);
+      } else {
+        window.prompt('Copy this invite link:', inviteUrl);
+      }
     } catch (error) {
-      toast.error('Failed to generate invitation');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Failed to generate invitation'));
     } finally {
-      setGeneratingInvite(false);
+      setGeneratingInvite(null);
     }
   };
 
@@ -200,26 +196,11 @@ const Dashboard = () => {
 
     try {
       await sessionAPI.delete(sessionId);
-      setSessions(sessions.filter(s => s._id !== sessionId));
+      setSessions((prev) => prev.filter(s => s._id !== sessionId));
       toast.success('Session deleted successfully');
     } catch (error) {
-      toast.error('Failed to delete session');
-      console.error(error);
+      toast.error(getErrorMessage(error, 'Failed to delete session'));
     }
-  };
-
-  const formatFileSize = (bytes) => {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  };
-
-  const formatDate = (date) => {
-    return new Date(date).toLocaleDateString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: 'numeric'
-    });
   };
 
   if (isLoading) {
@@ -246,26 +227,33 @@ const Dashboard = () => {
           <p className="text-white/70 mt-2 text-lg">Manage your files and collaboration sessions</p>
         </div>
 
+        {loadError && (
+          <div role="alert" className="mb-8 p-4 bg-red-500/20 border border-red-500/50 text-red-100 rounded-lg flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span>{loadError}</span>
+            <button onClick={loadDashboardData} className="btn btn-secondary shrink-0">Try again</button>
+          </div>
+        )}
+
         {/* Upload Section */}
         <div className="card card-3d mb-8 animate-slide-up">
           <h2 className="text-xl font-display font-semibold text-white mb-4 flex items-center space-x-2">
             <Upload className="w-6 h-6 text-cosmic-400" />
             <span>Upload 3D Model</span>
           </h2>
-          <div className="flex items-center space-x-4">
-            <label className="btn btn-primary cursor-pointer flex items-center space-x-2">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
+            <label className="self-start btn btn-primary cursor-pointer flex items-center space-x-2">
               <Upload className="w-5 h-5" />
               <span>{isUploading ? 'Uploading...' : 'Choose File'}</span>
               <input
                 type="file"
-                accept=".glb,.gltf,.obj,.ply"
+                accept={MODEL_FILE_TYPES.join(',')}
                 onChange={handleFileUpload}
                 disabled={isUploading}
                 className="hidden"
               />
             </label>
             <span className="text-sm text-white/70">
-              Supported: .glb, .gltf, .obj, .ply (Max 100MB)
+              Supported: {MODEL_FILE_TYPES.join(', ')} (Max {MAX_UPLOAD_MB} MB)
             </span>
           </div>
           {isUploading && (
@@ -287,33 +275,34 @@ const Dashboard = () => {
             <Key className="w-6 h-6 text-cosmic-400" />
             <span>Join Session via Invitation</span>
           </h2>
-          <div className="flex items-center space-x-4">
+          <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4">
             <input
               type="text"
-              placeholder="Paste invitation token here..."
+              placeholder="Paste your invitation link here..."
+              aria-label="Invitation link"
               value={inviteToken}
               onChange={(e) => setInviteToken(e.target.value)}
-              onKeyPress={(e) => e.key === 'Enter' && handleJoinSession()}
+              onKeyDown={(e) => e.key === 'Enter' && handleJoinSession()}
               className="flex-1 input"
               disabled={isJoining}
             />
             <button
               onClick={handleJoinSession}
               disabled={isJoining || !inviteToken.trim()}
-              className="btn btn-primary flex items-center space-x-2 disabled:opacity-50"
+              className="btn btn-primary shrink-0 flex items-center justify-center space-x-2 disabled:opacity-50"
             >
               <Key className="w-5 h-5" />
               <span>{isJoining ? 'Joining...' : 'Join Session'}</span>
             </button>
           </div>
           <p className="text-sm text-white/60 mt-2">
-            Enter the invitation token you received to join a collaboration session
+            Paste the link someone sent you, or just the code at its end
           </p>
         </div>
 
         {/* Sessions Section */}
         <div className="card card-3d mb-8 animate-slide-up" style={{ animationDelay: '0.2s' }}>
-          <div className="flex justify-between items-center mb-4">
+          <div className="flex flex-wrap justify-between items-center gap-3 mb-4">
             <h2 className="text-xl font-display font-semibold text-white flex items-center space-x-2">
               <Users className="w-6 h-6 text-cosmic-400" />
               <span>My Sessions</span>
@@ -334,13 +323,19 @@ const Dashboard = () => {
                 <input
                   type="text"
                   placeholder="Session name"
+                  aria-label="Session name"
+                  maxLength={100}
                   value={sessionName}
                   onChange={(e) => setSessionName(e.target.value)}
                   className="input"
                 />
+                {files.length === 0 && (
+                  <p className="text-sm text-white/70">Upload a 3D model first, then pick it here.</p>
+                )}
                 <select
+                  aria-label="3D model"
                   value={selectedFile?._id || ''}
-                  onChange={(e) => setSelectedFile(files.find(f => f._id === e.target.value))}
+                  onChange={(e) => setSelectedFile(files.find(f => f._id === e.target.value) || null)}
                   className="input"
                 >
                   <option value="">Select a file</option>
@@ -351,8 +346,8 @@ const Dashboard = () => {
                   ))}
                 </select>
                 <div className="flex space-x-2">
-                  <button onClick={handleCreateSession} className="btn btn-primary">
-                    Create Session
+                  <button onClick={handleCreateSession} disabled={isCreating} className="btn btn-primary">
+                    {isCreating ? 'Creating...' : 'Create Session'}
                   </button>
                   <button onClick={() => setShowCreateSession(false)} className="btn btn-secondary">
                     Cancel
@@ -362,7 +357,7 @@ const Dashboard = () => {
             </div>
           )}
 
-          {sessions.length === 0 ? (
+          {sessions.length === 0 && !loadError ? (
             <p className="text-white/50 text-center py-8">No sessions yet. Create one to get started!</p>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -370,16 +365,13 @@ const Dashboard = () => {
                 <div
                   key={session._id}
                   className="p-4 bg-white/5 backdrop-blur-md border border-white/10 rounded-lg hover:border-cosmic-500/50 hover:shadow-cosmic transition-all transform hover:scale-105 animate-scale-in"
-                  style={{ animationDelay: `${index * 0.1}s` }}
+                  style={{ animationDelay: `${Math.min(index, 6) * 0.1}s` }}
                 >
-                  <div 
-                    onClick={() => navigate(`/session/${session._id}`)}
-                    className="cursor-pointer mb-3"
-                  >
-                    <div className="flex items-center justify-between">
-                      <h3 className="font-display font-semibold text-white">{session.name}</h3>
-                      {(session.owner === user?._id || session.owner?._id === user?._id) && (
-                        <span className="text-xs bg-cosmic-500/30 text-cosmic-300 px-2 py-1 rounded border border-cosmic-500/50">Owner</span>
+                  <Link to={`/session/${session._id}`} className="block mb-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <h3 className="min-w-0 truncate font-display font-semibold text-white" title={session.name}>{session.name}</h3>
+                      {isSessionOwner(session) && (
+                        <span className="shrink-0 text-xs bg-cosmic-500/30 text-cosmic-300 px-2 py-1 rounded border border-cosmic-500/50">Owner</span>
                       )}
                     </div>
                     <div className="space-y-1 text-sm text-white/70">
@@ -392,14 +384,13 @@ const Dashboard = () => {
                         <span>{formatDate(session.createdAt)}</span>
                       </div>
                     </div>
-                  </div>
+                  </Link>
+                  {/* Only the owner can invite people or delete the session */}
+                  {isSessionOwner(session) && (
                   <div className="flex space-x-2">
                     <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        handleGenerateInvite(session._id);
-                      }}
-                      disabled={generatingInvite}
+                      onClick={() => handleGenerateInvite(session._id)}
+                      disabled={!!generatingInvite}
                       className="flex-1 mt-2 px-3 py-2 bg-cosmic-500/20 text-cosmic-300 rounded-lg hover:bg-cosmic-500/30 transition-all flex items-center justify-center space-x-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed border border-cosmic-500/30"
                     >
                       {copiedInvite === session._id ? (
@@ -407,7 +398,7 @@ const Dashboard = () => {
                           <Check className="w-4 h-4" />
                           <span>Copied!</span>
                         </>
-                      ) : generatingInvite ? (
+                      ) : generatingInvite === session._id ? (
                         <>
                           <div className="w-4 h-4 border-2 border-cosmic-400 border-t-transparent rounded-full animate-spin"></div>
                           <span>Generating...</span>
@@ -419,19 +410,16 @@ const Dashboard = () => {
                         </>
                       )}
                     </button>
-                    {(session.owner === user?._id || session.owner?._id === user?._id || session.owner?.toString() === user?._id) && (
                       <button
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteSession(session._id, session.name);
-                        }}
+                        onClick={() => handleDeleteSession(session._id, session.name)}
+                        aria-label={`Delete session ${session.name}`}
                         className="mt-2 px-3 py-2 bg-red-500/20 text-red-300 rounded-lg hover:bg-red-500/30 transition-all flex items-center justify-center space-x-2 text-sm border border-red-500/30"
                         title="Delete session"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>
-                    )}
                   </div>
+                  )}
                 </div>
               ))}
             </div>
@@ -444,7 +432,7 @@ const Dashboard = () => {
             <Folder className="w-6 h-6 text-cosmic-400" />
             <span>My Files</span>
           </h2>
-          {files.length === 0 ? (
+          {files.length === 0 && !loadError ? (
             <p className="text-white/50 text-center py-8">No files uploaded yet</p>
           ) : (
             <div className="space-y-2">
@@ -452,15 +440,15 @@ const Dashboard = () => {
                 <div
                   key={file._id}
                   className="flex items-center justify-between p-3 bg-white/5 border border-white/10 rounded-lg hover:bg-white/10 hover:border-cosmic-500/50 transition-all animate-fade-in"
-                  style={{ animationDelay: `${index * 0.05}s` }}
+                  style={{ animationDelay: `${Math.min(index, 10) * 0.05}s` }}
                 >
-                  <div className="flex items-center space-x-3">
-                    <div className="relative">
+                  <div className="flex items-center space-x-3 min-w-0">
+                    <div className="relative shrink-0">
                       <Folder className="w-8 h-8 text-cosmic-400" />
                       <div className="absolute inset-0 blur-lg bg-cosmic-500 opacity-30"></div>
                     </div>
-                    <div>
-                      <p className="font-medium text-white">{file.originalName}</p>
+                    <div className="min-w-0">
+                      <p className="font-medium text-white truncate" title={file.originalName}>{file.originalName}</p>
                       <p className="text-sm text-white/60">
                         {formatFileSize(file.size)} • {formatDate(file.createdAt)}
                       </p>
@@ -468,7 +456,9 @@ const Dashboard = () => {
                   </div>
                   <button
                     onClick={() => handleDeleteFile(file._id)}
-                    className="p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-all border border-transparent hover:border-red-500/30"
+                    title="Delete file"
+                    aria-label={`Delete file ${file.originalName}`}
+                    className="shrink-0 p-2 text-red-400 hover:bg-red-500/20 rounded-lg transition-all border border-transparent hover:border-red-500/30"
                   >
                     <Trash2 className="w-5 h-5" />
                   </button>

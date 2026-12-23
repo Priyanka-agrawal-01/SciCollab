@@ -17,7 +17,7 @@ const Landing = () => {
             </div>
             <span className="text-2xl font-display font-bold gradient-text-animated">SciCollab</span>
           </div>
-          <div className="flex items-center space-x-4 animate-slide-down">
+          <div className="flex items-center space-x-2 sm:space-x-4 animate-slide-down">
             <Link
               to="/demo"
               className="px-4 py-2 bg-gradient-to-r from-yellow-500 to-orange-500 text-white rounded-lg hover:from-yellow-600 hover:to-orange-600 transition-all font-medium shadow-glow-sm hover:shadow-glow-md transform hover:scale-105"
@@ -29,13 +29,13 @@ const Landing = () => {
             </Link>
             <Link
               to="/login"
-              className="px-4 py-2 text-white hover:text-cosmic-300 font-medium transition-all hover:scale-105"
+              className="px-2 sm:px-4 py-2 text-white hover:text-cosmic-300 font-medium transition-all hover:scale-105 whitespace-nowrap"
             >
               Sign In
             </Link>
             <Link
               to="/register"
-              className="px-6 py-2 btn btn-primary"
+              className="hidden sm:block px-6 py-2 btn btn-primary"
             >
               Get Started
             </Link>
@@ -46,7 +46,7 @@ const Landing = () => {
       {/* Hero Section */}
       <section className="max-w-7xl mx-auto px-4 py-20 text-center relative z-10">
         <div className="max-w-3xl mx-auto animate-fade-in">
-          <h1 className="text-5xl md:text-7xl font-display font-bold mb-6 animate-slide-up">
+          <h1 className="text-4xl sm:text-5xl md:text-7xl font-display font-bold mb-6 animate-slide-up">
             <span className="gradient-text-animated glow-text">
               Collaborative 3D
             </span>
@@ -126,7 +126,7 @@ const Landing = () => {
               Multiple 3D Formats
             </h3>
             <p className="text-white/70">
-              Support for GLB, GLTF, OBJ, and PLY file formats. 
+              Support for GLB, GLTF, OBJ, PLY, and STL file formats. 
               Upload models up to 100MB and visualize them instantly.
             </p>
           </div>
@@ -199,7 +199,7 @@ const Landing = () => {
             Collaborative Scientific Visualization Platform
           </p>
           <p className="text-white/40 text-sm mt-2">
-            © 2024 SciCollab. All rights reserved.
+            © {new Date().getFullYear()} SciCollab. All rights reserved.
           </p>
         </div>
       </footer>

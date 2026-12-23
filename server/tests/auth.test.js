@@ -1,27 +1,11 @@
 import request from 'supertest';
-import mongoose from 'mongoose';
-import app from '../../server/server.js';
-import User from '../../server/src/models/User.js';
+import User from '../src/models/User.js';
+import { app, connect, disconnect } from './helpers.js';
 
-describe('Auth API Tests', () => {
-  let server;
-
-  beforeAll(async () => {
-    // Connect to test database
-    const testDbUri = process.env.MONGO_URI || 'mongodb://localhost:27017/vizdb_test';
-    await mongoose.connect(testDbUri);
-  });
-
-  afterAll(async () => {
-    // Clean up
-    await User.deleteMany({});
-    await mongoose.connection.close();
-  });
-
-  beforeEach(async () => {
-    // Clear users before each test
-    await User.deleteMany({});
-  });
+describe('Auth API', () => {
+  beforeAll(connect);
+  afterAll(disconnect);
+  beforeEach(() => User.deleteMany({}));
 
   describe('POST /api/auth/register', () => {
     it('should register a new user', async () => {
@@ -39,6 +23,34 @@ describe('Auth API Tests', () => {
       expect(response.body.success).toBe(true);
       expect(response.body.data.user.email).toBe(userData.email);
       expect(response.body.data.token).toBeDefined();
+      expect(response.body.data.user.passwordHash).toBeUndefined();
+    });
+
+    it('should never write the password to the log', async () => {
+      const written = [];
+      const original = console.log;
+      console.log = (...args) => written.push(JSON.stringify(args));
+      try {
+        await request(app)
+          .post('/api/auth/register')
+          .send({ name: 'Test User', email: 'log@example.com', password: 'do-not-log-me' })
+          .expect(201);
+        await request(app)
+          .post('/api/auth/login')
+          .send({ email: 'log@example.com', password: 'do-not-log-me' })
+          .expect(200);
+      } finally {
+        console.log = original;
+      }
+      expect(written.join('\n')).not.toContain('do-not-log-me');
+    });
+
+    it('should say what is wrong with the form', async () => {
+      const response = await request(app)
+        .post('/api/auth/register')
+        .send({ name: 'A', email: 'short@example.com', password: 'password123' })
+        .expect(400);
+      expect(response.body.message).toMatch(/between 2 and 50/);
     });
 
     it('should fail with invalid email', async () => {

@@ -1,103 +1,101 @@
 import { useState, useEffect } from 'react';
-import { X, Copy, Mail, Link as LinkIcon, Check, Trash2, RefreshCw } from 'lucide-react';
+import { X, Copy, Link as LinkIcon, Check, Trash2, RefreshCw } from 'lucide-react';
 import toast from 'react-hot-toast';
-import axios from 'axios';
+import { getErrorMessage, sessionAPI } from '../utils/api';
+import { copyText } from '../utils/clipboard';
 
-const API_URL = import.meta.env.VITE_API_URL || 'http://localhost:5000/api';
+const EXPIRY_OPTIONS = [
+  { hours: 24, label: '1 day' },
+  { hours: 168, label: '7 days' },
+  { hours: 720, label: '30 days' }
+];
+
+const USES_OPTIONS = [1, 5, 25, 100];
+
+const describeUses = (count) => (count === 1 ? 'one person' : `up to ${count} people`);
+
+// A link that can still be used
+const isOpenInvite = (invite) => (
+  invite.isActive !== false &&
+  new Date(invite.expiresAt) > new Date() &&
+  (invite.usesCount || 0) < invite.maxUses
+);
 
 const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
-  const [email, setEmail] = useState('');
   const [copied, setCopied] = useState(false);
   const [role, setRole] = useState('viewer');
+  const [maxUses, setMaxUses] = useState(1);
+  const [expiresInHours, setExpiresInHours] = useState(168);
   const [invitations, setInvitations] = useState([]);
   const [currentInvite, setCurrentInvite] = useState(null);
   const [loading, setLoading] = useState(false);
-  const [expiresInHours, setExpiresInHours] = useState(168); // 7 days
-  
+
   useEffect(() => {
-    if (isOpen) {
-      loadInvitations();
-    }
+    if (!isOpen) return;
+    sessionAPI.getInvites(sessionId)
+      .then(({ data }) => setInvitations(data.data.invitations.filter(isOpenInvite)))
+      .catch((error) => toast.error(getErrorMessage(error, 'Failed to load invitations')));
   }, [isOpen, sessionId]);
 
-  const loadInvitations = async () => {
-    try {
-      const token = localStorage.getItem('token');
-      const response = await axios.get(`${API_URL}/sessions/${sessionId}/invitations`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      setInvitations(response.data.data.invitations);
-    } catch (error) {
-      console.error('Failed to load invitations:', error);
-    }
-  };
+  useEffect(() => {
+    if (!isOpen) return;
+    const closeOnEscape = (e) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('keydown', closeOnEscape);
+    return () => window.removeEventListener('keydown', closeOnEscape);
+  }, [isOpen, onClose]);
 
   const createInvitation = async () => {
-    // Prevent double-click
-    if (loading) return;
-    
+    if (loading) return; // Prevent double-click
+
     try {
       setLoading(true);
-      const token = localStorage.getItem('token');
-      const response = await axios.post(
-        `${API_URL}/sessions/${sessionId}/invite`,
-        { email: email || null, role, expiresInHours, maxUses: 1 },
-        { headers: { Authorization: `Bearer ${token}` } }
-      );
-      
-      const invitation = response.data.data.invitation;
+      const { data } = await sessionAPI.createInvite(sessionId, { role, expiresInHours, maxUses });
+      const invitation = data.data.invitation;
       setCurrentInvite(invitation);
-      setInvitations([invitation, ...invitations]);
-      toast.success('Invitation created successfully!');
-      setEmail('');
+      setInvitations((prev) => [invitation, ...prev]);
+      toast.success('Invitation link created');
     } catch (error) {
-      toast.error(error.response?.data?.message || 'Failed to create invitation');
+      toast.error(getErrorMessage(error, 'Failed to create invitation'));
     } finally {
       setLoading(false);
     }
   };
 
-  const handleCopyLink = (inviteUrl) => {
-    navigator.clipboard.writeText(inviteUrl);
+  const handleCopyLink = async (inviteUrl) => {
+    if (!(await copyText(inviteUrl))) {
+      toast.error("Your browser didn't allow copying. Select the link and copy it.");
+      return;
+    }
     setCopied(true);
     toast.success('Link copied to clipboard!');
     setTimeout(() => setCopied(false), 2000);
   };
 
   const handleRevokeInvitation = async (invitationId) => {
-    if (!confirm('Are you sure you want to revoke this invitation?')) return;
-    
+    if (!confirm('Stop this link from working? People who already joined keep their access.')) return;
+
     try {
-      const token = localStorage.getItem('token');
-      await axios.delete(`${API_URL}/sessions/invitations/${invitationId}`, {
-        headers: { Authorization: `Bearer ${token}` }
-      });
-      
-      setInvitations(invitations.filter(inv => inv._id !== invitationId));
+      await sessionAPI.revokeInvite(invitationId);
+      setInvitations((prev) => prev.filter((invite) => invite._id !== invitationId));
+      setCurrentInvite((prev) => (prev?._id === invitationId ? null : prev));
       toast.success('Invitation revoked');
     } catch (error) {
-      toast.error('Failed to revoke invitation');
+      toast.error(getErrorMessage(error, 'Failed to revoke invitation'));
     }
-  };
-
-  const handleInviteByEmail = async (e) => {
-    e.preventDefault();
-    if (!email.trim()) {
-      toast.error('Please enter an email address');
-      return;
-    }
-    await createInvitation();
   };
 
   if (!isOpen) return null;
 
-  // Quick Actions share the most recently created invitation link
+  // The share buttons use the most recently created invitation link
   const shareUrl = currentInvite?.inviteUrl;
 
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+    <div
+      className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4"
+      onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
+    >
       {/* text-gray-900 overrides the global text-white so form fields stay readable */}
-      <div className="bg-white text-gray-900 rounded-lg shadow-xl max-w-md w-full max-h-full flex flex-col">
+      <div role="dialog" aria-modal="true" aria-label="Invite Collaborators" className="bg-white text-gray-900 rounded-lg shadow-xl max-w-md w-full max-h-full flex flex-col">
         {/* Header */}
         <div className="flex items-start justify-between gap-4 px-4 py-4 sm:px-6 sm:py-5 border-b border-gray-200 shrink-0">
           <div className="min-w-0">
@@ -115,20 +113,48 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
 
         {/* Content (scrolls when the viewport is short) */}
         <div className="p-4 sm:p-6 space-y-5 sm:space-y-6 overflow-y-auto overscroll-contain min-h-0">
-          {/* Generate New Invitation */}
+          {/* New invitation link */}
           <div>
-            <div className="flex items-center justify-between mb-3">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 mb-3">
               <label className="block text-sm font-medium text-gray-700">
-                Generate New Invitation
+                <span className="block mb-1">Role</span>
+                <select
+                  value={role}
+                  onChange={(e) => setRole(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  <option value="viewer">Viewer</option>
+                  <option value="editor">Editor</option>
+                </select>
               </label>
-              <button
-                onClick={loadInvitations}
-                className="text-primary-600 hover:text-primary-700"
-                title="Refresh"
-              >
-                <RefreshCw className="w-4 h-4" />
-              </button>
+              <label className="block text-sm font-medium text-gray-700">
+                <span className="block mb-1">People</span>
+                <select
+                  value={maxUses}
+                  onChange={(e) => setMaxUses(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  {USES_OPTIONS.map((count) => (
+                    <option key={count} value={count}>{count === 1 ? '1 person' : `Up to ${count}`}</option>
+                  ))}
+                </select>
+              </label>
+              <label className="block text-sm font-medium text-gray-700">
+                <span className="block mb-1">Expires in</span>
+                <select
+                  value={expiresInHours}
+                  onChange={(e) => setExpiresInHours(Number(e.target.value))}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg bg-white focus:outline-none focus:ring-2 focus:ring-primary-500"
+                >
+                  {EXPIRY_OPTIONS.map(({ hours, label }) => (
+                    <option key={hours} value={hours}>{label}</option>
+                  ))}
+                </select>
+              </label>
             </div>
+            <p className="text-xs text-gray-500 mb-3">
+              Viewers can look around, chat, annotate and draw. Editors can also move the model and add shapes.
+            </p>
             <button
               onClick={createInvitation}
               disabled={loading}
@@ -157,6 +183,8 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
                   type="text"
                   value={currentInvite.inviteUrl}
                   readOnly
+                  aria-label="Invitation link"
+                  onFocus={(e) => e.target.select()}
                   className="w-full sm:flex-1 min-w-0 px-3 py-2 border border-green-300 rounded-lg bg-white text-gray-700 text-sm"
                 />
                 <button
@@ -177,52 +205,14 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
                 </button>
               </div>
               <p className="text-xs text-green-600 mt-2">
-                Expires in {expiresInHours} hours • Single use • Role: {currentInvite.role}
+                Works for {describeUses(currentInvite.maxUses)} until {new Date(currentInvite.expiresAt).toLocaleDateString()} • Role: {currentInvite.role}
               </p>
             </div>
           )}
 
-          {/* Invite by Email */}
-          <div>
-            <label className="block text-sm font-medium text-gray-700 mb-2">
-              Invite by Email
-            </label>
-            <form onSubmit={handleInviteByEmail} className="space-y-3">
-              <input
-                type="email"
-                placeholder="colleague@example.com"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
-              />
-              
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Role
-                </label>
-                <select
-                  value={role}
-                  onChange={(e) => setRole(e.target.value)}
-                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-primary-500"
-                >
-                  <option value="viewer">Viewer - Can view only</option>
-                  <option value="editor">Editor - Can annotate and edit</option>
-                </select>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full px-4 py-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors flex items-center justify-center space-x-2"
-              >
-                <Mail className="w-4 h-4" />
-                <span>Send Invitation</span>
-              </button>
-            </form>
-          </div>
-
-          {/* Quick Actions */}
+          {/* Send the link */}
           <div className="pt-4 border-t border-gray-200">
-            <p className="text-sm font-medium text-gray-700 mb-3">Quick Actions</p>
+            <p className="text-sm font-medium text-gray-700 mb-3">Send the link</p>
             {!shareUrl && (
               <p className="text-xs text-gray-500 mb-3">
                 Create an invitation link first to share it.
@@ -249,10 +239,37 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
                 disabled={!shareUrl}
                 className="w-full px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors text-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
-                Share via Email Client
+                Share via Email
               </button>
             </div>
           </div>
+
+          {/* Links that still work */}
+          {invitations.length > 0 && (
+            <div className="pt-4 border-t border-gray-200">
+              <p className="text-sm font-medium text-gray-700 mb-3">Active links ({invitations.length})</p>
+              <ul className="space-y-2">
+                {invitations.map((invite) => (
+                  <li key={invite._id} className="flex items-center justify-between gap-3 px-3 py-2 bg-gray-50 border border-gray-200 rounded-lg">
+                    <div className="min-w-0 text-sm">
+                      <p className="font-medium text-gray-900 capitalize">{invite.role}</p>
+                      <p className="text-xs text-gray-600">
+                        {invite.usesCount || 0} of {invite.maxUses} used • until {new Date(invite.expiresAt).toLocaleDateString()}
+                      </p>
+                    </div>
+                    <button
+                      onClick={() => handleRevokeInvitation(invite._id)}
+                      className="shrink-0 p-2 text-red-600 hover:bg-red-50 rounded-lg transition-colors"
+                      title="Revoke link"
+                      aria-label={`Revoke ${invite.role} link`}
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
         </div>
 
         {/* Footer */}

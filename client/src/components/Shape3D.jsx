@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { REFLECTION_STRENGTH } from '../utils/scene';
 
 // Geometry for each shape type; sizes are unit-ish, the shape's scale sets the final size
 const ShapeGeometry = ({ type, params }) => {
@@ -36,6 +37,7 @@ const Shape3D = ({ shape, onClick }) => {
     >
       <ShapeGeometry type={shape.type} params={shape.params} />
       <meshStandardMaterial
+        envMapIntensity={REFLECTION_STRENGTH}
         color={material.color ?? shape.color}
         opacity={opacity}
         transparent={opacity < 1}

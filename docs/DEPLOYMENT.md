@@ -17,7 +17,7 @@ This guide covers deploying the SciCollab platform in various environments.
 
 ### Prerequisites
 
-- Node.js 18+ 
+- Node.js 20.19+
 - MongoDB 5.0+
 - npm or yarn
 
@@ -55,7 +55,7 @@ npm install
 cp .env.example .env
 
 # Edit .env with backend URL
-# VITE_API_URL=http://localhost:5000
+# VITE_API_URL=http://localhost:5000/api
 # VITE_SOCKET_URL=http://localhost:5000
 
 # Start development server
@@ -135,6 +135,40 @@ docker-compose up --build
 
 ## Production Deployment
 
+### Vercel (website) + Render (server) + MongoDB Atlas
+
+The server keeps live connections open, so it needs a host that runs it all the time. Vercel only serves the website.
+
+**Render → New → Web Service**, connected to this repository:
+
+| Setting | Value |
+| --- | --- |
+| Root Directory | *(empty)* |
+| Build Command | `npm ci --workspace server --omit=dev` |
+| Start Command | `npm start --workspace server` |
+| Health Check Path | `/health` |
+
+Environment variables on Render:
+
+| Name | Value |
+| --- | --- |
+| `NODE_ENV` | `production` |
+| `MONGO_URI` | Connection string from Atlas, with the database name `vizdb` before the `?` |
+| `JWT_SECRET` | A long random value (Render can generate it) |
+| `FRONTEND_URL` | Address of the website, e.g. `https://my-site.vercel.app`. Separate several with commas |
+
+In Atlas, **Network Access** must allow the server's address.
+
+Environment variables on Vercel, followed by a new deployment:
+
+| Name | Value |
+| --- | --- |
+| `VITE_API_URL` | `https://<render-address>/api` |
+| `VITE_SOCKET_URL` | `https://<render-address>` |
+
+Open `https://<render-address>/health`: it should answer with `"database":"connected"`. The server stops at startup and
+writes the reason to the log when a required variable is missing or `JWT_SECRET` is too weak.
+
 ### 1. Server Setup
 
 #### VPS/Cloud Server (AWS, DigitalOcean, etc.)
@@ -143,7 +177,7 @@ docker-compose up --build
 - Ubuntu 20.04+ or similar
 - 2GB RAM minimum
 - 20GB disk space
-- Node.js 18+
+- Node.js 20.19+
 - MongoDB 5.0+
 - Nginx (for reverse proxy)
 
@@ -154,7 +188,7 @@ docker-compose up --build
 sudo apt update && sudo apt upgrade -y
 
 # Install Node.js
-curl -fsSL https://deb.nodesource.com/setup_18.x | sudo -E bash -
+curl -fsSL https://deb.nodesource.com/setup_22.x | sudo -E bash -
 sudo apt-get install -y nodejs
 
 # Install MongoDB
@@ -182,7 +216,7 @@ git clone <your-repo-url>
 cd SciCollab/server
 
 # Install dependencies
-npm install --production
+npm install --omit=dev
 
 # Create production .env
 nano .env
@@ -221,7 +255,7 @@ nano .env
 
 **Production .env:**
 ```env
-VITE_API_URL=https://api.yourdomain.com
+VITE_API_URL=https://api.yourdomain.com/api
 VITE_SOCKET_URL=https://api.yourdomain.com
 ```
 
@@ -247,6 +281,9 @@ sudo nano /etc/nginx/sites-available/scicollab
 server {
     listen 80;
     server_name api.yourdomain.com;
+
+    # Must be at least MAX_UPLOAD_MB; the Nginx default of 1 MB blocks most models
+    client_max_body_size 110m;
 
     location / {
         proxy_pass http://localhost:5000;
@@ -348,15 +385,15 @@ FRONTEND_URL=https://yourdomain.com
 # File Upload
 MAX_UPLOAD_MB=100
 
-# Session
-SESSION_TIMEOUT_HOURS=24
+# Number of proxies in front of the server (default 1 in production)
+TRUST_PROXY=1
 ```
 
 ### Frontend (.env)
 
 ```env
 # API Configuration
-VITE_API_URL=https://api.yourdomain.com
+VITE_API_URL=https://api.yourdomain.com/api
 VITE_SOCKET_URL=https://api.yourdomain.com
 ```
 
@@ -454,20 +491,11 @@ mongo --eval "db.adminCommand('ping')"
 
 ## Performance Optimization
 
-### Backend
-
-```javascript
-// Enable compression in server.js
-import compression from 'compression';
-app.use(compression());
-```
-
 ### Frontend
 
 - Use production build: `npm run build`
 - Enable Nginx caching
 - Use CDN for static assets
-- Implement lazy loading for 3D models
 
 ### Database
 
@@ -496,7 +524,6 @@ pm2 install pm2-logrotate
 - [ ] Enable HTTPS with SSL certificate
 - [ ] Configure firewall rules
 - [ ] Set up MongoDB authentication
-- [ ] Enable rate limiting
 - [ ] Regular security updates
 - [ ] Implement backup strategy
 - [ ] Monitor logs for suspicious activity
@@ -510,7 +537,7 @@ pm2 install pm2-logrotate
 ### Horizontal Scaling
 
 - Use load balancer (Nginx, AWS ALB)
-- Multiple backend instances
+- Multiple backend instances (needs a Socket.IO adapter such as Redis, because live sessions are kept in memory)
 - Shared MongoDB (replica set)
 - Redis for session management
 

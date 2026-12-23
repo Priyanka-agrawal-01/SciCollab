@@ -1,13 +1,17 @@
-import { useState } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation } from 'react-router-dom';
 import { UserPlus, Layers, Sparkles } from 'lucide-react';
 import useAuthStore from '../store/authStore';
 import toast from 'react-hot-toast';
 import CosmicBackground from '../components/CosmicBackground';
 
 const Register = () => {
-  const navigate = useNavigate();
+  const location = useLocation(); // state.from is the page to continue to, e.g. an invitation
   const { register, isLoading, error, clearError } = useAuthStore();
+  const isInvited = location.state?.from?.startsWith('/join/');
+
+  // Don't show an error left over from the other form
+  useEffect(() => clearError, [clearError]);
   
   const [formData, setFormData] = useState({
     name: '',
@@ -41,7 +45,6 @@ const Register = () => {
     
     if (result.success) {
       toast.success('Registration successful!');
-      navigate('/dashboard');
     } else {
       toast.error(result.error || 'Registration failed');
     }
@@ -73,6 +76,12 @@ const Register = () => {
             <span>Create Account</span>
           </h2>
           
+          {isInvited && !error && (
+            <div className="mb-4 p-3 bg-cosmic-500/20 border border-cosmic-500/50 text-white/90 rounded-lg">
+              Create an account to join the session you were invited to.
+            </div>
+          )}
+
           {error && (
             <div className="mb-4 p-3 bg-red-500/20 border border-red-500/50 text-red-200 rounded-lg backdrop-blur-sm animate-slide-down">
               {error}
@@ -88,6 +97,9 @@ const Register = () => {
                 type="text"
                 id="name"
                 name="name"
+                autoComplete="name"
+                minLength={2}
+                maxLength={50}
                 value={formData.name}
                 onChange={handleChange}
                 required
@@ -104,6 +116,7 @@ const Register = () => {
                 type="email"
                 id="email"
                 name="email"
+                autoComplete="email"
                 value={formData.email}
                 onChange={handleChange}
                 required
@@ -120,6 +133,7 @@ const Register = () => {
                 type="password"
                 id="password"
                 name="password"
+                autoComplete="new-password"
                 value={formData.password}
                 onChange={handleChange}
                 required
@@ -137,6 +151,7 @@ const Register = () => {
                 type="password"
                 id="confirmPassword"
                 name="confirmPassword"
+                autoComplete="new-password"
                 value={formData.confirmPassword}
                 onChange={handleChange}
                 required
@@ -168,7 +183,7 @@ const Register = () => {
           <div className="mt-6 text-center animate-fade-in" style={{ animationDelay: '0.5s' }}>
             <p className="text-white/70">
               Already have an account?{' '}
-              <Link to="/login" className="text-cosmic-400 hover:text-cosmic-300 font-medium transition-colors">
+              <Link to="/login" state={location.state} className="text-cosmic-400 hover:text-cosmic-300 font-medium transition-colors">
                 Sign in
               </Link>
             </p>

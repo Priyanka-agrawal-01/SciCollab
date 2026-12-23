@@ -1,71 +1,59 @@
+import { lazy, Suspense, useEffect } from 'react';
 import { BrowserRouter as Router, Routes, Route, Navigate } from 'react-router-dom';
 import { Toaster } from 'react-hot-toast';
 import Landing from './pages/Landing';
 import Login from './pages/Login';
 import Register from './pages/Register';
-import Dashboard from './pages/Dashboard';
-import Session from './pages/Session';
-import JoinSession from './pages/JoinSession';
-import DemoLogin from './pages/DemoLogin';
-import DemoDashboard from './pages/DemoDashboard';
+import ErrorBoundary from './components/ErrorBoundary';
+import GuestRoute from './components/GuestRoute';
 import ProtectedRoute from './components/ProtectedRoute';
 import useAuthStore from './store/authStore';
-import { useEffect } from 'react';
+
+// Loaded when first opened; the session page brings in the large 3D library
+const Dashboard = lazy(() => import('./pages/Dashboard'));
+const Session = lazy(() => import('./pages/Session'));
+const JoinSession = lazy(() => import('./pages/JoinSession'));
+const DemoDashboard = lazy(() => import('./pages/DemoDashboard'));
+
+const PageLoader = () => (
+  <div className="min-h-screen bg-dark-bg-primary flex items-center justify-center" role="status" aria-label="Loading">
+    <div className="w-12 h-12 border-4 border-cosmic-500 border-t-transparent rounded-full animate-spin"></div>
+  </div>
+);
+
+const protect = (page) => <ProtectedRoute>{page}</ProtectedRoute>;
+const guestOnly = (page) => <GuestRoute>{page}</GuestRoute>;
 
 function App() {
-  const { isAuthenticated, verifyToken } = useAuthStore();
-
+  // Check once on startup that the saved login is still valid
   useEffect(() => {
-    // Verify token on app load
-    if (isAuthenticated) {
-      verifyToken();
-    }
+    const { isAuthenticated, verifyToken } = useAuthStore.getState();
+    if (isAuthenticated) verifyToken();
   }, []);
 
   return (
     <>
-      <Router>
-        <Routes>
-          <Route 
-            path="/" 
-            element={
-              isAuthenticated ? <Navigate to="/dashboard" replace /> : <Landing />
-            } 
-          />
-          <Route path="/demo" element={<DemoLogin />} />
-          <Route path="/demo-dashboard" element={<DemoDashboard />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route
-            path="/join/:token"
-            element={
-              <ProtectedRoute>
-                <JoinSession />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/dashboard"
-            element={
-              <ProtectedRoute>
-                <Dashboard />
-              </ProtectedRoute>
-            }
-          />
-          <Route
-            path="/session/:sessionId"
-            element={
-              <ProtectedRoute>
-                <Session />
-              </ProtectedRoute>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
-      </Router>
-      
+      <ErrorBoundary>
+        <Router>
+          <Suspense fallback={<PageLoader />}>
+            <Routes>
+              <Route path="/" element={guestOnly(<Landing />)} />
+              <Route path="/login" element={guestOnly(<Login />)} />
+              <Route path="/register" element={guestOnly(<Register />)} />
+              <Route path="/demo" element={<DemoDashboard />} />
+              <Route path="/demo/:sessionId" element={<Session demo />} />
+              <Route path="/demo-dashboard" element={<Navigate to="/demo" replace />} />
+              <Route path="/join/:token" element={protect(<JoinSession />)} />
+              <Route path="/dashboard" element={protect(<Dashboard />)} />
+              <Route path="/session/:sessionId" element={protect(<Session />)} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Routes>
+          </Suspense>
+        </Router>
+      </ErrorBoundary>
+
       <Toaster
-        position="top-right"
+        position="top-center"
         toastOptions={{
           duration: 3000,
           style: {

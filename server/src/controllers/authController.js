@@ -1,5 +1,6 @@
 import jwt from 'jsonwebtoken';
 import User from '../models/User.js';
+import { errorDetail } from '../middleware/errorHandler.js';
 
 /**
  * Generate JWT token
@@ -18,7 +19,6 @@ const generateToken = (userId) => {
  */
 export const register = async (req, res) => {
   try {
-    console.log('Registration request received:', { body: req.body });
     const { name, email, password } = req.body;
 
     // Validate input
@@ -46,18 +46,9 @@ export const register = async (req, res) => {
     });
 
     await user.save();
-    console.log('User created:', { userId: user._id, email: user.email });
 
     // Generate token
     const token = generateToken(user._id);
-
-    // Set secure HTTP-only cookie
-    res.cookie('token', token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
-    });
 
     res.status(201).json({
       success: true,
@@ -68,11 +59,19 @@ export const register = async (req, res) => {
       }
     });
   } catch (error) {
+    // Two sign-ups with the same email at the same moment
+    if (error.code === 11000) {
+      return res.status(400).json({
+        success: false,
+        message: 'User with this email already exists'
+      });
+    }
+
     console.error('Registration error:', error);
     res.status(500).json({
       success: false,
       message: 'Server error during registration',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      error: errorDetail(error)
     });
   }
 };
@@ -83,7 +82,6 @@ export const register = async (req, res) => {
  */
 export const login = async (req, res) => {
   try {
-    console.log('Login attempt:', { email: req.body.email });
     const { email, password } = req.body;
 
     // Validate input
@@ -97,7 +95,6 @@ export const login = async (req, res) => {
     // Find user by email
     const user = await User.findOne({ email });
     if (!user) {
-      console.log('Login failed: User not found');
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password'
@@ -105,10 +102,8 @@ export const login = async (req, res) => {
     }
 
     // Check password
-    console.log('Checking password...');
     const isPasswordValid = await user.comparePassword(password);
     if (!isPasswordValid) {
-      console.log('Login failed: Invalid password');
       return res.status(401).json({
         success: false,
         message: 'Invalid email or password'
@@ -121,15 +116,6 @@ export const login = async (req, res) => {
 
     // Generate token
     const token = generateToken(user._id);
-    console.log('Login successful:', { userId: user._id });
-
-    // Set secure HTTP-only cookie
-    res.cookie('token', token, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === 'production',
-      sameSite: 'lax',
-      maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
-    });
 
     res.json({
       success: true,
@@ -144,7 +130,7 @@ export const login = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Server error during login',
-      error: process.env.NODE_ENV === 'development' ? error.message : undefined
+      error: errorDetail(error)
     });
   }
 };
@@ -166,7 +152,7 @@ export const getProfile = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to get profile',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };
@@ -189,7 +175,7 @@ export const verifyToken = async (req, res) => {
     res.status(500).json({
       success: false,
       message: 'Failed to verify token',
-      error: error.message
+      error: errorDetail(error)
     });
   }
 };

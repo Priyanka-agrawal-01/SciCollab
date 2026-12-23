@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Box, Circle, Cylinder, Triangle, Square, Hexagon } from 'lucide-react';
 import toast from 'react-hot-toast';
 
-const ShapeCreator = ({ onCreateShape, disabled = false }) => {
+const ShapeCreator = ({ onCreateShape, disabled = false, disabledReason = '' }) => {
   const [isOpen, setIsOpen] = useState(false);
   const [selectedColor, setSelectedColor] = useState('#3b82f6');
   const containerRef = useRef(null);
@@ -48,7 +48,7 @@ const ShapeCreator = ({ onCreateShape, disabled = false }) => {
         onClick={() => setIsOpen(!isOpen)}
         disabled={disabled}
         aria-expanded={isOpen}
-        title={disabled ? 'View-only: ask the session owner for editor access to add shapes' : undefined}
+        title={disabled ? disabledReason : undefined}
         className={`px-4 py-2.5 bg-gradient-to-r from-cosmic-600 to-cosmic-500 text-white rounded-lg hover:from-cosmic-700 hover:to-cosmic-600 transition-all duration-200 flex items-center justify-center space-x-2 shadow-lg shadow-cosmic-600/30 font-medium disabled:opacity-50 disabled:cursor-not-allowed ${
           isOpen ? 'ring-2 ring-cosmic-400/60' : ''
         }`}
