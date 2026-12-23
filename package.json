@@ -1,0 +1,8 @@
+{
+  "name": "scicollab-root",
+  "private": true,
+  "workspaces": [
+    "client",
+    "server"
+  ]
+}
