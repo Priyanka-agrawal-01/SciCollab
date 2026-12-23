@@ -14,7 +14,8 @@ import { gridFsStorage, getFileExtension, MODEL_TYPES } from '../utils/gridfsSto
 
 const router = express.Router();
 
-const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB) || 100;
+// Vercel refuses requests over 4.5 MB before they get here
+const MAX_UPLOAD_MB = Number(process.env.MAX_UPLOAD_MB) || (process.env.VERCEL ? 4 : 100);
 
 const upload = multer({
   storage: gridFsStorage,

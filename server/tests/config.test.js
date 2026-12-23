@@ -34,6 +34,29 @@ describe('allowed websites', () => {
   });
 });
 
+describe('on Vercel', () => {
+  const vercel = { VERCEL_PROJECT_PRODUCTION_URL: 'site.vercel.app', VERCEL_URL: 'site-abc123.vercel.app' };
+
+  it('accepts the addresses Vercel provides without FRONTEND_URL', () => {
+    process.env = { NODE_ENV: 'production', ...vercel };
+    expect(isAllowedOrigin('https://site.vercel.app')).toBe(true);
+    expect(isAllowedOrigin('https://site-abc123.vercel.app')).toBe(true);
+    expect(isAllowedOrigin('https://other.vercel.app')).toBe(false);
+  });
+
+  it('makes invite links for the deployment being used, or the live site', () => {
+    process.env = { NODE_ENV: 'production', ...vercel };
+    expect(getFrontendUrl(requestFrom('https://site-abc123.vercel.app'))).toBe('https://site-abc123.vercel.app');
+    expect(getFrontendUrl(requestFrom(undefined))).toBe('https://site.vercel.app');
+  });
+
+  it('starts without FRONTEND_URL', () => {
+    expect(findEnvProblems({
+      NODE_ENV: 'production', JWT_SECRET: 'a-long-random-secret-value', MONGO_URI: 'mongodb://db/vizdb', ...vercel
+    })).toEqual([]);
+  });
+});
+
 describe('startup settings', () => {
   const good = {
     NODE_ENV: 'production',

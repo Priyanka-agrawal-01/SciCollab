@@ -11,7 +11,7 @@ export const DEFAULT_SHAPE_MATERIAL = {
 // Model files the viewer can open; the server accepts the same list
 export const MODEL_FILE_TYPES = ['.glb', '.gltf', '.obj', '.ply', '.stl'];
 
-export const MAX_UPLOAD_MB = 100;
+export const MAX_UPLOAD_MB = Number(import.meta.env.VITE_MAX_UPLOAD_MB); // set in vite.config.js
 
 // How strongly models and shapes reflect the studio light in the viewer
 export const REFLECTION_STRENGTH = 0.4;

@@ -1,6 +1,5 @@
 import axios from 'axios';
-
-const API_URL = (import.meta.env.VITE_API_URL || 'http://localhost:5000/api').replace(/\/+$/, '');
+import { API_URL } from './serverUrl';
 
 // Sent when the server no longer accepts the saved login; the auth store listens for it
 export const LOGIN_EXPIRED_EVENT = 'scicollab:login-expired';

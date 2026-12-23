@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 import request from 'supertest';
-import app, { server, io } from '../server.js';
+import { app, server, io } from '../server.js';
 
 export { app, server, io };
 
