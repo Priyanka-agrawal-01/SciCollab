@@ -1,20 +1,36 @@
 import { useState } from 'react';
-import { Move, RotateCw, Maximize2, Palette, Ruler, Sun, Eye, Home, ChevronDown, ChevronUp } from 'lucide-react';
+import { Move, RotateCw, Maximize2, Palette, Ruler, Sun, Eye, Home, ChevronDown, ChevronUp, Box, Trash2, RotateCcw } from 'lucide-react';
+
+const LAYER_OPTIONS = [
+  { key: 'models', label: 'Model' },
+  { key: 'shapes', label: 'Shapes' },
+  { key: 'annotations', label: 'Annotations' },
+  { key: 'drawings', label: 'Drawings' },
+  { key: 'grid', label: 'Grid' }
+];
 
 /**
  * Viewer Controls Component
- * Provides UI for 3D editing tools: transform, materials, measurements, lighting
+ * Provides UI for 3D editing tools: objects, transform, materials, measurements, lighting
  */
-const ViewerControls = ({ 
+const ViewerControls = ({
   onTransformModeChange,
   onMaterialChange,
+  onMaterialReset,
   onMeasurementStart,
   onLightingChange,
   onLayerToggle,
   onResetCamera,
+  onSelectObject,
+  onDeleteObject,
+  objects = [],
+  selectedObject = null,
+  canEditScene = true,
+  materialReadOnly = false,
+  materialTarget = 'Model',
   transformMode = null,
   measurementMode = null,
-  layers = { models: true, annotations: true, grid: true },
+  layers = { models: true, shapes: true, annotations: true, drawings: true, grid: true },
   material: propMaterial,
   lighting: propLighting
 }) => {
@@ -37,7 +53,7 @@ const ViewerControls = ({
 
   const handleMaterialChange = (property, value) => {
     const updated = { ...material, [property]: value };
-    onMaterialChange?.(updated);
+    onMaterialChange?.(updated, property);
   };
 
   const handleLightingChange = (property, value) => {
@@ -61,6 +77,57 @@ const ViewerControls = ({
             >
               <Home className="w-4 h-4" />
             </button>
+          </div>
+        </div>
+
+        {/* Scene Objects */}
+        <div className="p-3 border-b border-dark-border-subtle">
+          <div className="flex items-center justify-between mb-2">
+            <span className="text-xs font-medium text-dark-text-tertiary uppercase tracking-wider">Objects</span>
+            <span className="text-xs text-dark-text-muted">Click to select</span>
+          </div>
+          <div className="space-y-1">
+            {objects.map((obj) => {
+              const isSelected = selectedObject === obj.id;
+              return (
+                <div
+                  key={obj.id}
+                  className={`flex items-center rounded-lg transition-all duration-200 ${
+                    isSelected
+                      ? 'bg-cosmic-600/20 ring-1 ring-cosmic-500/50'
+                      : 'hover:bg-dark-surface-tertiary'
+                  }`}
+                >
+                  <button
+                    onClick={() => onSelectObject?.(isSelected ? null : obj.id)}
+                    className="flex-1 min-w-0 flex items-center gap-2 px-2 py-1.5 text-left"
+                    aria-pressed={isSelected}
+                  >
+                    {obj.kind === 'model' ? (
+                      <Box className="w-4 h-4 shrink-0 text-dark-text-tertiary" />
+                    ) : (
+                      <span
+                        className="w-3.5 h-3.5 rounded-sm shrink-0 ring-1 ring-white/20"
+                        style={{ backgroundColor: obj.color }}
+                      />
+                    )}
+                    <span className={`text-sm truncate ${isSelected ? 'text-white font-medium' : 'text-dark-text-secondary'}`}>
+                      {obj.label}
+                    </span>
+                  </button>
+                  {obj.kind === 'shape' && canEditScene && (
+                    <button
+                      onClick={() => onDeleteObject?.(obj.id)}
+                      className="p-1.5 mr-1 rounded-md text-dark-text-muted hover:text-red-400 hover:bg-red-600/20 transition-colors"
+                      title="Delete shape (Del)"
+                      aria-label={`Delete ${obj.label}`}
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </div>
 
@@ -147,15 +214,26 @@ const ViewerControls = ({
             onClick={() => setShowMaterialPanel(!showMaterialPanel)}
             className="w-full px-4 py-3 flex items-center justify-between text-dark-text-secondary hover:text-dark-text-primary hover:bg-dark-surface-secondary/50 transition-all duration-200"
           >
-            <div className="flex items-center space-x-2">
-              <Palette className="w-4 h-4" />
+            <div className="flex items-center space-x-2 min-w-0">
+              <Palette className="w-4 h-4 shrink-0" />
               <span className="text-sm font-medium">Materials</span>
+              <span className="text-xs text-dark-text-muted truncate">· {materialTarget}</span>
             </div>
-            {showMaterialPanel ? <ChevronUp className="w-4 h-4" /> : <ChevronDown className="w-4 h-4" />}
+            {showMaterialPanel ? <ChevronUp className="w-4 h-4 shrink-0" /> : <ChevronDown className="w-4 h-4 shrink-0" />}
           </button>
-          
+
           {showMaterialPanel && (
-            <div className="px-4 pb-4 space-y-4 bg-dark-surface-secondary/30">
+            <fieldset
+              disabled={materialReadOnly}
+              className="px-4 pb-4 pt-1 space-y-4 bg-dark-surface-secondary/30 min-w-0 disabled:opacity-60"
+            >
+              <p className="text-xs text-dark-text-muted">
+                {materialReadOnly ? (
+                  <><span className="text-dark-text-secondary font-medium">{materialTarget}</span> is view-only for you.</>
+                ) : (
+                  <>Editing <span className="text-dark-text-secondary font-medium">{materialTarget}</span>. Select a shape to edit it instead.</>
+                )}
+              </p>
               <div>
                 <label className="text-xs font-medium text-dark-text-tertiary block mb-2">Color</label>
                 <div className="flex items-center space-x-2">
@@ -213,7 +291,14 @@ const ViewerControls = ({
                   className="w-full h-2 bg-dark-surface-tertiary rounded-lg appearance-none cursor-pointer slider"
                 />
               </div>
-            </div>
+              <button
+                onClick={onMaterialReset}
+                className="w-full px-3 py-2 text-xs font-medium bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200 flex items-center justify-center gap-2"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                Reset material
+              </button>
+            </fieldset>
           )}
         </div>
 
@@ -297,33 +382,17 @@ const ViewerControls = ({
           
           {showLayersPanel && (
             <div className="px-4 pb-4 space-y-3 bg-dark-surface-secondary/30">
-              <label className="flex items-center justify-between cursor-pointer group">
-                <span className="text-sm text-dark-text-secondary group-hover:text-dark-text-primary transition-colors">Models</span>
-                <input
-                  type="checkbox"
-                  checked={layers.models}
-                  onChange={(e) => onLayerToggle?.('models', e.target.checked)}
-                  className="w-5 h-5 rounded bg-dark-surface-tertiary border-dark-border-default text-cosmic-600 focus:ring-2 focus:ring-cosmic-500 focus:ring-offset-0 cursor-pointer"
-                />
-              </label>
-              <label className="flex items-center justify-between cursor-pointer group">
-                <span className="text-sm text-dark-text-secondary group-hover:text-dark-text-primary transition-colors">Annotations</span>
-                <input
-                  type="checkbox"
-                  checked={layers.annotations}
-                  onChange={(e) => onLayerToggle?.('annotations', e.target.checked)}
-                  className="w-5 h-5 rounded bg-dark-surface-tertiary border-dark-border-default text-cosmic-600 focus:ring-2 focus:ring-cosmic-500 focus:ring-offset-0 cursor-pointer"
-                />
-              </label>
-              <label className="flex items-center justify-between cursor-pointer group">
-                <span className="text-sm text-dark-text-secondary group-hover:text-dark-text-primary transition-colors">Grid</span>
-                <input
-                  type="checkbox"
-                  checked={layers.grid}
-                  onChange={(e) => onLayerToggle?.('grid', e.target.checked)}
-                  className="w-5 h-5 rounded bg-dark-surface-tertiary border-dark-border-default text-cosmic-600 focus:ring-2 focus:ring-cosmic-500 focus:ring-offset-0 cursor-pointer"
-                />
-              </label>
+              {LAYER_OPTIONS.map(({ key, label }) => (
+                <label key={key} className="flex items-center justify-between cursor-pointer group">
+                  <span className="text-sm text-dark-text-secondary group-hover:text-dark-text-primary transition-colors">{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={layers[key] !== false}
+                    onChange={(e) => onLayerToggle?.(key, e.target.checked)}
+                    className="w-5 h-5 rounded bg-dark-surface-tertiary border-dark-border-default text-cosmic-600 focus:ring-2 focus:ring-cosmic-500 focus:ring-offset-0 cursor-pointer"
+                  />
+                </label>
+              ))}
             </div>
           )}
         </div>

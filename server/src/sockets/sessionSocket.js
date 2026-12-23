@@ -81,6 +81,8 @@ export const initializeSocketHandlers = (io) => {
         // Join socket room
         socket.join(sessionId);
         socket.currentSessionId = sessionId;
+        // Re-check shape edit rights on (re)join, e.g. after an invite upgraded this user's role
+        socket.shapePermission = null;
 
         // Use socket manager to track connections (prevents duplicates)
         const { sessionUsers, isNewJoin } = socketManager.joinSession(sessionId, socket.userId, socket);

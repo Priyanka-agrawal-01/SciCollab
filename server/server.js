@@ -22,6 +22,7 @@ import { errorHandler, notFound } from './src/middleware/errorHandler.js';
 // Import socket handlers
 import { initializeSocketHandlers } from './src/sockets/sessionSocket.js';
 import { initializeDrawHandlers } from './src/sockets/draw.js';
+import { initializeShapeHandlers } from './src/sockets/shapes.js';
 
 // Import logger
 import logger from './src/utils/logger.js';
@@ -38,6 +39,7 @@ const { io } = setupSocketServer(server);
 // Initialize socket handlers
 initializeSocketHandlers(io);
 initializeDrawHandlers(io);
+initializeShapeHandlers(io);
 
 // Make io accessible to routes
 app.set('io', io);

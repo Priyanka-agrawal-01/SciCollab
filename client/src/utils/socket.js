@@ -141,27 +141,59 @@ export const saveSession = (sessionId, cameraState) => {
 };
 
 /**
- * Send drawing stroke (real-time)
+ * Send new points of an in-progress stroke (real-time); points are [x, y, z] in model space
  */
-export const sendDrawStroke = (sessionId, points, color, userId) => {
+export const sendDrawStroke = (sessionId, strokeId, points, color) => {
   if (!socket) return;
-  socket.emit('drawStroke', { sessionId, points, color, userId });
+  socket.emit('drawStroke', { sessionId, strokeId, points, color });
 };
 
 /**
- * Send drawing end (save to DB)
+ * Send the finished stroke (saved to DB)
  */
-export const sendDrawEnd = (sessionId, path, color, userId) => {
+export const sendDrawEnd = (sessionId, strokeId, path, color) => {
   if (!socket) return;
-  socket.emit('drawEnd', { sessionId, path, color, userId });
+  socket.emit('drawEnd', { sessionId, strokeId, path, color });
 };
 
 /**
- * Clear all drawings
+ * Clear all drawings (owner only)
  */
-export const clearDrawings = (sessionId, userId) => {
+export const clearDrawings = (sessionId) => {
   if (!socket) return;
-  socket.emit('clearDrawings', { sessionId, userId });
+  socket.emit('clearDrawings', { sessionId });
+};
+
+/**
+ * Update the shared model transform or material overrides
+ */
+export const updateModel = (sessionId, changes) => {
+  if (!socket) return;
+  socket.emit('modelUpdate', { sessionId, changes });
+};
+
+/**
+ * Add a shape to the session (saved and sent to everyone else)
+ */
+export const addShape = (sessionId, shape) => {
+  if (!socket) return;
+  socket.emit('shapeAdd', { sessionId, shape });
+};
+
+/**
+ * Update a shape's transform, material or name
+ */
+export const updateShape = (sessionId, shapeId, changes) => {
+  if (!socket) return;
+  socket.emit('shapeUpdate', { sessionId, shapeId, changes });
+};
+
+/**
+ * Delete a shape from the session
+ */
+export const deleteShape = (sessionId, shapeId) => {
+  if (!socket) return;
+  socket.emit('shapeDelete', { sessionId, shapeId });
 };
 
 /**
@@ -199,6 +231,10 @@ export default {
   sendDrawStroke,
   sendDrawEnd,
   clearDrawings,
+  addShape,
+  updateShape,
+  deleteShape,
+  updateModel,
   onSocketEvent,
   offSocketEvent
 };

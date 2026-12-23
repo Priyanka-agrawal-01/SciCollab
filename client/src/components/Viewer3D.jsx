@@ -1,13 +1,25 @@
-import { useRef, useEffect, useState, Suspense, forwardRef } from 'react';
-import { Canvas, useThree, useLoader } from '@react-three/fiber';
-import { OrbitControls, PerspectiveCamera, Html, useProgress } from '@react-three/drei';
+import { useRef, useEffect, useState, useMemo, Suspense, forwardRef, useImperativeHandle, useCallback } from 'react';
+import { Canvas, useThree, useFrame } from '@react-three/fiber';
+import { OrbitControls, PerspectiveCamera, Html, useProgress, TransformControls, Line } from '@react-three/drei';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader';
 import { OBJLoader } from 'three/examples/jsm/loaders/OBJLoader';
 import { PLYLoader } from 'three/examples/jsm/loaders/PLYLoader';
 import * as THREE from 'three';
-import { Edit3, Palette, Trash2 } from 'lucide-react';
+import { Edit3, Trash2, Minus, ChevronUp, Ruler, X, Move, RotateCw, Maximize2 } from 'lucide-react';
 import Shape3D from './Shape3D.jsx';
-import { getSocket, sendDrawStroke, sendDrawEnd, clearDrawings as clearDrawingsSocket, onSocketEvent, offSocketEvent } from '../utils/socket';
+import { MODEL_ID } from '../utils/scene';
+import { sendDrawStroke, sendDrawEnd, clearDrawings as clearDrawingsSocket, onSocketEvent, offSocketEvent } from '../utils/socket';
+
+const DEFAULT_LAYERS = { models: true, shapes: true, annotations: true, drawings: true, grid: true };
+
+// Matches the server's per-stroke limit
+const MAX_STROKE_POINTS = 2000;
+
+const TRANSFORM_LABELS = {
+  translate: { label: 'Move', icon: Move },
+  rotate: { label: 'Rotate', icon: RotateCw },
+  scale: { label: 'Scale', icon: Maximize2 }
+};
 
 // Loading component
 function Loader() {
@@ -22,25 +34,123 @@ function Loader() {
   );
 }
 
+// Convert loader materials (e.g. OBJ's Phong) to MeshStandardMaterial so the material
+// editor can change metalness/roughness, and remember the originals for "Reset"
+const toStandardMaterial = (m) => {
+  if (m.isMeshStandardMaterial) return m;
+  return new THREE.MeshStandardMaterial({
+    color: m.color ? m.color.clone() : new THREE.Color('#ffffff'),
+    map: m.map || null,
+    vertexColors: m.vertexColors,
+    side: m.side,
+    transparent: m.transparent,
+    opacity: m.opacity,
+    metalness: 0,
+    roughness: 1
+  });
+};
+
+const prepareModel = (object) => {
+  object.traverse((child) => {
+    if (!child.isMesh) return;
+    child.material = Array.isArray(child.material)
+      ? child.material.map(toStandardMaterial)
+      : toStandardMaterial(child.material);
+    child.userData.originalMaterial = child.material;
+    child.castShadow = true;
+    child.receiveShadow = true;
+  });
+};
+
+// Apply material overrides ({ color, opacity, metalness, roughness }, any subset) on top of
+// each mesh's original material; an empty object restores the originals
+const applyMaterialOverrides = (object, overrides = {}) => {
+  const hasOverrides = Object.keys(overrides).length > 0;
+
+  object.traverse((child) => {
+    const original = child.userData?.originalMaterial;
+    if (!child.isMesh || !original) return;
+
+    if (!hasOverrides) {
+      child.material = original;
+      return;
+    }
+
+    const originals = Array.isArray(original) ? original : [original];
+    if (!child.userData.overrideMaterial) {
+      child.userData.overrideMaterial = originals.map((m) => m.clone());
+    }
+
+    const overridden = child.userData.overrideMaterial.map((m, i) => {
+      const base = originals[i];
+      const wasTransparent = m.transparent;
+      m.copy(base);
+      if (overrides.color !== undefined) m.color.set(overrides.color);
+      if (overrides.opacity !== undefined) {
+        m.opacity = overrides.opacity;
+        m.transparent = base.transparent || overrides.opacity < 1;
+      }
+      if (overrides.metalness !== undefined) m.metalness = overrides.metalness;
+      if (overrides.roughness !== undefined) m.roughness = overrides.roughness;
+      if (m.transparent !== wasTransparent) m.needsUpdate = true;
+      return m;
+    });
+
+    child.material = Array.isArray(original) ? overridden : overridden[0];
+  });
+};
+
+// Material values of the first mesh, shown in the editor before anything is changed
+const readMaterialInfo = (object) => {
+  let info = null;
+  object.traverse((child) => {
+    if (info || !child.isMesh) return;
+    const m = Array.isArray(child.material) ? child.material[0] : child.material;
+    info = {
+      color: `#${m.color.getHexString()}`,
+      opacity: m.opacity,
+      metalness: m.metalness,
+      roughness: m.roughness
+    };
+  });
+  return info;
+};
+
+const getBounds = (object) => {
+  const box = new THREE.Box3().setFromObject(object);
+  if (box.isEmpty()) return null;
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  return {
+    min: box.min.toArray(),
+    max: box.max.toArray(),
+    center: center.toArray(),
+    size: size.toArray(),
+    maxDim: Math.max(size.x, size.y, size.z) || 1,
+    radius: size.length() / 2 || 1
+  };
+};
+
 // Model component
-function Model({ url, fileType, onAnnotationClick }) {
-  const meshRef = useRef();
+function Model({ url, fileType, visible = true, transform, materialOverrides, onLoaded, onPick }) {
   const [model, setModel] = useState(null);
+  const onLoadedRef = useRef(onLoaded);
+  onLoadedRef.current = onLoaded;
 
   useEffect(() => {
     let loader;
-    
+
     // Extract token from URL if present
     const urlObj = new URL(url, window.location.origin);
     const token = urlObj.searchParams.get('token');
-    
+
     // Setup loader with authentication
     const loadWithAuth = (loaderInstance, onLoad, onProgress, onError) => {
       // For authenticated requests, we need to fetch the file first
       if (token) {
         // Get the base URL without query params
         const baseUrl = url.split('?')[0];
-        
+
         fetch(baseUrl, {
           headers: {
             'Authorization': `Bearer ${token}`
@@ -55,12 +165,12 @@ function Model({ url, fileType, onAnnotationClick }) {
         })
         .then(blob => {
           const blobUrl = URL.createObjectURL(blob);
-          loaderInstance.load(blobUrl, 
+          loaderInstance.load(blobUrl,
             (result) => {
               URL.revokeObjectURL(blobUrl);
               onLoad(result);
-            }, 
-            onProgress, 
+            },
+            onProgress,
             (error) => {
               URL.revokeObjectURL(blobUrl);
               onError(error);
@@ -75,37 +185,25 @@ function Model({ url, fileType, onAnnotationClick }) {
         loaderInstance.load(url, onLoad, onProgress, onError);
       }
     };
-    
+
+    const handleLoaded = (object) => {
+      prepareModel(object);
+      setModel(object);
+      console.log('Model loaded successfully');
+    };
+    const handleProgress = (progress) => {
+      console.log((progress.loaded / progress.total) * 100 + '% loaded');
+    };
+    const handleError = (error) => {
+      console.error('Error loading model:', error);
+    };
+
     if (fileType === 'glb' || fileType === 'gltf') {
       loader = new GLTFLoader();
-      loadWithAuth(
-        loader,
-        (gltf) => {
-          setModel(gltf.scene);
-          console.log('Model loaded successfully');
-        },
-        (progress) => {
-          console.log((progress.loaded / progress.total) * 100 + '% loaded');
-        },
-        (error) => {
-          console.error('Error loading model:', error);
-        }
-      );
+      loadWithAuth(loader, (gltf) => handleLoaded(gltf.scene), handleProgress, handleError);
     } else if (fileType === 'obj') {
       loader = new OBJLoader();
-      loadWithAuth(
-        loader,
-        (obj) => {
-          setModel(obj);
-          console.log('Model loaded successfully');
-        },
-        (progress) => {
-          console.log((progress.loaded / progress.total) * 100 + '% loaded');
-        },
-        (error) => {
-          console.error('Error loading model:', error);
-        }
-      );
+      loadWithAuth(loader, handleLoaded, handleProgress, handleError);
     } else if (fileType === 'ply') {
       loader = new PLYLoader();
       loadWithAuth(
@@ -114,26 +212,39 @@ function Model({ url, fileType, onAnnotationClick }) {
           const material = new THREE.MeshStandardMaterial({ color: 0x888888 });
           const mesh = new THREE.Mesh(geometry, material);
           geometry.computeVertexNormals();
-          setModel(mesh);
-          console.log('Model loaded successfully');
+          handleLoaded(mesh);
         },
-        (progress) => {
-          console.log((progress.loaded / progress.total) * 100 + '% loaded');
-        },
-        (error) => {
-          console.error('Error loading model:', error);
-        }
+        handleProgress,
+        handleError
       );
     }
   }, [url, fileType]);
 
+  useEffect(() => {
+    if (model) onLoadedRef.current?.(model);
+  }, [model]);
+
+  useEffect(() => {
+    if (model) applyMaterialOverrides(model, materialOverrides);
+  }, [model, materialOverrides]);
+
   if (!model) return null;
 
-  return <primitive ref={meshRef} object={model} />;
+  return (
+    <primitive
+      object={model}
+      name={MODEL_ID}
+      visible={visible}
+      position={transform?.position}
+      rotation={transform?.rotation}
+      scale={transform?.scale}
+      onClick={onPick}
+    />
+  );
 }
 
 // Annotation marker component
-function AnnotationMarker({ annotation, onClick }) {
+function AnnotationMarker({ annotation, onClick, size = 0.05 }) {
   const [hovered, setHovered] = useState(false);
 
   return (
@@ -143,9 +254,9 @@ function AnnotationMarker({ annotation, onClick }) {
         onPointerOver={() => setHovered(true)}
         onPointerOut={() => setHovered(false)}
       >
-        <sphereGeometry args={[0.05, 16, 16]} />
-        <meshStandardMaterial 
-          color={annotation.color || '#ff0000'} 
+        <sphereGeometry args={[size, 16, 16]} />
+        <meshStandardMaterial
+          color={annotation.color || '#ff0000'}
           emissive={annotation.color || '#ff0000'}
           emissiveIntensity={hovered ? 0.5 : 0.2}
         />
@@ -163,7 +274,7 @@ function AnnotationMarker({ annotation, onClick }) {
 }
 
 // Camera controller component
-function CameraController({ onCameraChange, externalCamera, disabled = false }) {
+function CameraController({ onCameraChange, externalCamera, disabled = false, apiRef }) {
   const { camera } = useThree();
   const controlsRef = useRef();
   const lastUpdateTime = useRef(Date.now());
@@ -175,22 +286,50 @@ function CameraController({ onCameraChange, externalCamera, disabled = false }) 
         externalCamera.position.y,
         externalCamera.position.z
       );
-      
+
       controlsRef.current.target.set(
         externalCamera.target.x,
         externalCamera.target.y,
         externalCamera.target.z
       );
-      
+
       controlsRef.current.update();
     }
   }, [externalCamera, camera]);
+
+  // Expose "frame these bounds" so the viewer can fit the model on load and on reset
+  useEffect(() => {
+    if (!apiRef) return;
+    apiRef.current = {
+      fit: (bounds) => {
+        const controls = controlsRef.current;
+        if (!controls) return;
+        const center = bounds ? new THREE.Vector3(...bounds.center) : new THREE.Vector3();
+        const radius = bounds ? bounds.radius : 1;
+        // Fit the bounding sphere inside the narrower of the vertical/horizontal field of view
+        const vFov = THREE.MathUtils.degToRad(camera.fov);
+        const hFov = 2 * Math.atan(Math.tan(vFov / 2) * camera.aspect);
+        const distance = (radius / Math.sin(Math.min(vFov, hFov) / 2)) * 1.15;
+        const direction = new THREE.Vector3(0.5, 0.4, 1).normalize();
+
+        camera.position.copy(center).addScaledVector(direction, distance);
+        camera.near = distance / 100;
+        camera.far = distance * 100;
+        camera.updateProjectionMatrix();
+
+        controls.target.copy(center);
+        controls.minDistance = radius * 0.1;
+        controls.maxDistance = radius * 40;
+        controls.update();
+      }
+    };
+  }, [apiRef, camera]);
 
   const handleChange = () => {
     const now = Date.now();
     if (now - lastUpdateTime.current > 100) { // Throttle to 10fps
       lastUpdateTime.current = now;
-      
+
       if (onCameraChange && controlsRef.current) {
         const cameraData = {
           position: {
@@ -209,14 +348,14 @@ function CameraController({ onCameraChange, externalCamera, disabled = false }) 
     }
   };
 
+  // makeDefault lets TransformControls pause orbiting while an object is dragged
   return (
     <OrbitControls
       ref={controlsRef}
+      makeDefault
       onChange={handleChange}
       enableDamping
       dampingFactor={0.05}
-      minDistance={1}
-      maxDistance={100}
       enabled={!disabled}
       enablePan={true}
       panSpeed={1.0}
@@ -225,302 +364,644 @@ function CameraController({ onCameraChange, externalCamera, disabled = false }) 
   );
 }
 
+// Outline box that follows the selected object
+function SelectionBox({ object }) {
+  const scene = useThree((state) => state.scene);
+  const helper = useMemo(() => new THREE.BoxHelper(object, 0xa78bfa), [object]);
+
+  useEffect(() => {
+    scene.add(helper);
+    return () => {
+      scene.remove(helper);
+      helper.geometry.dispose();
+      helper.material.dispose();
+    };
+  }, [scene, helper]);
+
+  useFrame(() => {
+    helper.visible = object.visible;
+    if (object.visible) helper.update();
+  });
+
+  return null;
+}
+
+// Selection outline + move/rotate/scale gizmo for the selected object
+function SelectionTools({ selectedObject, transformMode, objectsKey, onTransformChange, onTransformEnd }) {
+  const scene = useThree((state) => state.scene);
+  const [target, setTarget] = useState(null);
+
+  useEffect(() => {
+    setTarget(selectedObject ? scene.getObjectByName(selectedObject) ?? null : null);
+  }, [scene, selectedObject, objectsKey]);
+
+  if (!target) return null;
+
+  return (
+    <>
+      <SelectionBox object={target} />
+      {transformMode && (
+        <TransformControls
+          object={target}
+          mode={transformMode}
+          onObjectChange={() => onTransformChange?.(selectedObject, target)}
+          onMouseUp={() => onTransformEnd?.(selectedObject, target)}
+        />
+      )}
+    </>
+  );
+}
+
+// Group clicked points into distance pairs or angle triples and compute their values
+const groupMeasurements = (mode, points) => {
+  const groupSize = mode === 'angle' ? 3 : 2;
+  const groups = [];
+
+  for (let i = 0; i < points.length; i += groupSize) {
+    const vectors = points.slice(i, i + groupSize).map((p) => new THREE.Vector3(...p));
+    const group = { vectors, complete: vectors.length === groupSize, label: null, labelPosition: null };
+
+    if (group.complete && mode === 'distance') {
+      const distance = vectors[0].distanceTo(vectors[1]);
+      group.label = `${distance.toFixed(distance < 10 ? 3 : 2)} units`;
+      group.labelPosition = vectors[0].clone().lerp(vectors[1], 0.5);
+    } else if (group.complete && mode === 'angle') {
+      // Angle at the middle point, between the first and last points
+      const a = vectors[0].clone().sub(vectors[1]);
+      const b = vectors[2].clone().sub(vectors[1]);
+      group.label = `${THREE.MathUtils.radToDeg(a.angleTo(b)).toFixed(1)}°`;
+      group.labelPosition = vectors[1];
+    }
+
+    groups.push(group);
+  }
+
+  return groups;
+};
+
+function Measurements({ groups, markerSize }) {
+  return groups.map((group, gi) => (
+    <group key={gi}>
+      {group.vectors.map((v, i) => (
+        <mesh key={i} position={v} renderOrder={999}>
+          <sphereGeometry args={[markerSize, 16, 16]} />
+          <meshBasicMaterial color="#facc15" depthTest={false} transparent />
+        </mesh>
+      ))}
+      {group.vectors.length > 1 && (
+        <Line points={group.vectors} color="#facc15" lineWidth={2} depthTest={false} renderOrder={998} />
+      )}
+      {group.label && (
+        <Html position={group.labelPosition} center style={{ pointerEvents: 'none' }}>
+          <div className="px-2 py-1 rounded-md bg-black/80 text-yellow-300 text-xs font-mono whitespace-nowrap border border-yellow-400/40">
+            {group.label}
+          </div>
+        </Html>
+      )}
+    </group>
+  ));
+}
+
+// Group that follows the model's transform every frame, for content stored in the model's
+// local space (annotations, drawings) so it moves with the model, even mid-drag
+function ModelSpace({ modelRef, children }) {
+  const groupRef = useRef();
+
+  useFrame(() => {
+    const model = modelRef.current;
+    const group = groupRef.current;
+    if (!model || !group) return;
+    group.position.copy(model.position);
+    group.quaternion.copy(model.quaternion);
+    group.scale.copy(model.scale);
+  });
+
+  return <group ref={groupRef}>{children}</group>;
+}
+
+// Turns pointer positions into 3D points for freehand drawing
+function DrawingPicker({ apiRef, offset }) {
+  const get = useThree((state) => state.get);
+
+  useEffect(() => {
+    const raycaster = new THREE.Raycaster();
+    const ndc = new THREE.Vector2();
+
+    apiRef.current = {
+      // World point under the pointer: on the model or a shape if one is hit (nudged toward the
+      // camera so the line isn't hidden in the surface), otherwise on a plane facing the camera
+      // through `planePoint` (the previous stroke point) or the orbit target
+      pick: (clientX, clientY, planePoint) => {
+        const { camera, gl, scene, controls } = get();
+        const rect = gl.domElement.getBoundingClientRect();
+        ndc.set(
+          ((clientX - rect.left) / rect.width) * 2 - 1,
+          -((clientY - rect.top) / rect.height) * 2 + 1
+        );
+        raycaster.setFromCamera(ndc, camera);
+
+        const targets = scene.children.filter(o => o.visible && (o.name === MODEL_ID || o.name.startsWith('shape-')));
+        const hit = raycaster.intersectObjects(targets, true)[0];
+        if (hit) return hit.point.clone().addScaledVector(raycaster.ray.direction, -offset);
+
+        const normal = camera.getWorldDirection(new THREE.Vector3());
+        const through = planePoint || controls?.target || new THREE.Vector3();
+        const plane = new THREE.Plane().setFromNormalAndCoplanarPoint(normal, through);
+        return raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+      }
+    };
+  }, [apiRef, get, offset]);
+
+  return null;
+}
+
+function Strokes({ strokes }) {
+  return strokes
+    .filter((stroke) => stroke.points.length > 1)
+    .map((stroke) => (
+      <Line key={stroke.id} points={stroke.points} color={stroke.color} lineWidth={3} />
+    ));
+}
+
 // Main Viewer3D component
 const Viewer3D = forwardRef(({
   url,
   fileType,
-  onCanvasClick,
   onAnnotationClick,
   onCameraChange,
   externalCamera,
-  enableInteraction = true,
   sessionId,
   userId,
   shapes = [],
-  selectedShape,
-  material,
+  selectedObject = null,
+  onSelectObject,
+  onObjectTransform,
+  onObjectTransforming,
+  canEditScene = true,
+  isOwner = false,
+  modelTransform,
+  modelMaterial,
+  savedDrawings = [],
   lighting,
-  onTransformModeChange,
-  onMeasurementStart,
-  measurementMode,
   transformMode,
-  layers,
+  measurementMode,
+  onMeasurementModeChange,
+  annotationMode = false,
+  onAnnotationPoint,
+  onModelLoaded,
+  layers = DEFAULT_LAYERS,
   annotations = []
 }, ref) => {
-  const canvasRef = useRef();
-  const drawCanvasRef = useRef();
+  const cameraApiRef = useRef(null);
+  const drawPickerRef = useRef(null);
+  const modelRef = useRef(null);
+  const strokeRef = useRef(null); // stroke being drawn: { id, color, points, lastWorld, sentCount, timer }
+  const strokeFrameRef = useRef(null);
   const [isDrawing, setIsDrawing] = useState(false);
   const [drawColor, setDrawColor] = useState('#ff0000');
-  const [showDrawControls, setShowDrawControls] = useState(false);
+  const [showDrawControls, setShowDrawControls] = useState(true);
+  const [strokes, setStrokes] = useState(savedDrawings); // finished strokes, points in model space
+  const [remoteStrokes, setRemoteStrokes] = useState({}); // other people's in-progress strokes by id
+  const [myStroke, setMyStroke] = useState(null);
+  const [bounds, setBounds] = useState(null);
+  const [modelKey, setModelKey] = useState(null);
+  const [measurePoints, setMeasurePoints] = useState([]);
 
-  // Drawing functions - Local drawing
+  useImperativeHandle(ref, () => ({
+    // Frame the model where it is now (it may have been moved since loading)
+    resetCamera: () => {
+      const current = modelRef.current ? getBounds(modelRef.current) : null;
+      cameraApiRef.current?.fit(current ?? bounds);
+    }
+  }), [bounds]);
+
+  // Start fresh whenever the measurement tool changes or is turned off
   useEffect(() => {
-    if (!drawCanvasRef.current || !sessionId) return;
+    setMeasurePoints([]);
+  }, [measurementMode]);
 
-    const canvas = drawCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-    let drawing = false;
-    let last = { x: 0, y: 0 };
-    let path = [];
-    let emitTimer = null;
+  const handleModelLoaded = useCallback((object) => {
+    modelRef.current = object;
+    const modelBounds = getBounds(object);
+    setBounds(modelBounds);
+    setModelKey(object.uuid);
+    cameraApiRef.current?.fit(modelBounds);
+    onModelLoaded?.({ bounds: modelBounds, material: readMaterialInfo(object) });
+  }, [onModelLoaded]);
 
-    // Set canvas size
-    const resizeCanvas = () => {
-      const rect = canvas.getBoundingClientRect();
-      canvas.width = rect.width;
-      canvas.height = rect.height;
+  // Clicks on the model or a shape: place an annotation, add a measurement point, or select it
+  const handlePick = (objectId) => (e) => {
+    // Ignore orbit drags and objects hidden by the layer toggles
+    if (e.delta > 4 || !e.eventObject.visible) return;
+    e.stopPropagation();
+    if (isDrawing) return;
+
+    if (annotationMode) {
+      // Stored in the model's local space so the marker moves with the model
+      const point = modelRef.current ? modelRef.current.worldToLocal(e.point.clone()) : e.point;
+      onAnnotationPoint?.({ x: point.x, y: point.y, z: point.z });
+      return;
+    }
+    if (measurementMode) {
+      setMeasurePoints((prev) => [...prev, e.point.toArray()]);
+      return;
+    }
+    onSelectObject?.(objectId);
+  };
+
+  const handlePointerMissed = () => {
+    if (!annotationMode && !measurementMode) onSelectObject?.(null);
+  };
+
+  const readTransform = (object) => ({
+    position: object.position.toArray(),
+    rotation: [object.rotation.x, object.rotation.y, object.rotation.z],
+    scale: object.scale.toArray()
+  });
+
+  // Model and shape transforms are shared with the session
+  const handleTransformChange = (objectId, object) => {
+    onObjectTransforming?.(objectId, readTransform(object));
+  };
+
+  const handleTransformEnd = (objectId, object) => {
+    onObjectTransform?.(objectId, readTransform(object));
+  };
+
+  // Saved strokes arrive with the session (and again on re-join)
+  useEffect(() => {
+    setStrokes(savedDrawings);
+    setRemoteStrokes({});
+  }, [savedDrawings]);
+
+  // Drawing: pointer positions become 3D points in the model's local space
+  const toModelSpace = (worldPoint) => (
+    (modelRef.current ? modelRef.current.worldToLocal(worldPoint.clone()) : worldPoint).toArray()
+  );
+
+  // Re-render the stroke being drawn at most once per animation frame
+  const scheduleStrokeRender = () => {
+    if (strokeFrameRef.current) return;
+    strokeFrameRef.current = requestAnimationFrame(() => {
+      strokeFrameRef.current = null;
+      const stroke = strokeRef.current;
+      if (stroke) setMyStroke({ id: stroke.id, color: stroke.color, points: [...stroke.points] });
+    });
+  };
+
+  // Send newly added points to others at most every 50ms
+  const scheduleStrokeSend = (stroke) => {
+    if (stroke.timer) return;
+    stroke.timer = setTimeout(() => {
+      stroke.timer = null;
+      const fresh = stroke.points.slice(stroke.sentCount);
+      if (!fresh.length) return;
+      sendDrawStroke(sessionId, stroke.id, fresh, stroke.color);
+      stroke.sentCount = stroke.points.length;
+    }, 50);
+  };
+
+  const handleDrawStart = (e) => {
+    if (e.button !== 0) return;
+    const point = drawPickerRef.current?.pick(e.clientX, e.clientY);
+    if (!point) return;
+
+    e.currentTarget.setPointerCapture(e.pointerId);
+    strokeRef.current = {
+      id: `stroke-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+      color: drawColor,
+      points: [toModelSpace(point)],
+      lastWorld: point,
+      sentCount: 0,
+      timer: null
     };
-    resizeCanvas();
-    window.addEventListener('resize', resizeCanvas);
+    scheduleStrokeRender();
+  };
 
-    const start = (e) => {
-      if (!isDrawing) return;
-      drawing = true;
-      const rect = canvas.getBoundingClientRect();
-      last = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top
-      };
-      path = [last];
-    };
+  const handleDrawMove = (e) => {
+    const stroke = strokeRef.current;
+    if (!stroke || stroke.points.length >= MAX_STROKE_POINTS) return;
 
-    const move = (e) => {
-      if (!drawing || !isDrawing) return;
-      
-      const rect = canvas.getBoundingClientRect();
-      const current = {
-        x: e.clientX - rect.left,
-        y: e.clientY - rect.top
-      };
+    const point = drawPickerRef.current?.pick(e.clientX, e.clientY, stroke.lastWorld);
+    if (!point || point.distanceTo(stroke.lastWorld) < sceneSize * 0.002) return;
 
-      ctx.strokeStyle = drawColor;
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(last.x, last.y);
-      ctx.lineTo(current.x, current.y);
-      ctx.stroke();
+    stroke.points.push(toModelSpace(point));
+    stroke.lastWorld = point;
+    scheduleStrokeRender();
+    scheduleStrokeSend(stroke);
+  };
 
-      last = current;
-      path.push(last);
+  const handleDrawEnd = () => {
+    const stroke = strokeRef.current;
+    if (!stroke) return;
+    strokeRef.current = null;
+    clearTimeout(stroke.timer);
+    setMyStroke(null);
+    if (stroke.points.length < 2) return;
 
-      // Throttle socket emissions
-      if (emitTimer) clearTimeout(emitTimer);
-      emitTimer = setTimeout(() => {
-        // Emit drawing points via Socket.IO
-        if (path.length > 0) {
-          sendDrawStroke(sessionId, path.slice(-5), drawColor, userId);
-        }
-      }, 50);
-    };
-
-    const stop = () => {
-      if (!drawing) return;
-      drawing = false;
-      
-      if (path.length > 0) {
-        // Emit drawing end via Socket.IO (saves to DB)
-        sendDrawEnd(sessionId, path, drawColor, userId);
-      }
-      
-      path = [];
-      if (emitTimer) {
-        clearTimeout(emitTimer);
-        emitTimer = null;
-      }
-    };
-
-    canvas.addEventListener('mousedown', start);
-    canvas.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', stop);
-
-    return () => {
-      canvas.removeEventListener('mousedown', start);
-      canvas.removeEventListener('mousemove', move);
-      window.removeEventListener('mouseup', stop);
-      window.removeEventListener('resize', resizeCanvas);
-      if (emitTimer) clearTimeout(emitTimer);
-    };
-  }, [isDrawing, drawColor, sessionId, userId]);
+    // The full stroke is saved; others replace their live copy with it
+    setStrokes((prev) => [...prev, { id: stroke.id, color: stroke.color, points: stroke.points }]);
+    sendDrawEnd(sessionId, stroke.id, stroke.points, stroke.color);
+  };
 
   // Receive drawings from other users
   useEffect(() => {
-    if (!drawCanvasRef.current || !sessionId) return;
+    if (!sessionId) return;
 
-    const canvas = drawCanvasRef.current;
-    const ctx = canvas.getContext('2d');
-
-    // Helper function to draw received paths
-    const drawPath = (points, color) => {
-      if (!points || points.length < 2) return;
-      
-      ctx.strokeStyle = color;
-      ctx.lineWidth = 2;
-      ctx.lineCap = 'round';
-      ctx.beginPath();
-      ctx.moveTo(points[0].x, points[0].y);
-      
-      for (let i = 1; i < points.length; i++) {
-        ctx.lineTo(points[i].x, points[i].y);
-      }
-      ctx.stroke();
+    // New points of someone's in-progress stroke
+    const handleUpdateStroke = ({ strokeId, points, color }) => {
+      setRemoteStrokes((prev) => ({
+        ...prev,
+        [strokeId]: { id: strokeId, color, points: [...(prev[strokeId]?.points || []), ...points] }
+      }));
     };
 
-    // Listen for drawing updates from other users
-    const handleUpdateStroke = (data) => {
-      if (data.userId !== userId) {
-        drawPath(data.points, data.color);
-      }
+    // Someone finished a stroke
+    const handleDrawingSaved = ({ drawing }) => {
+      setRemoteStrokes((prev) => {
+        const { [drawing.id]: _finished, ...rest } = prev;
+        return rest;
+      });
+      setStrokes((prev) => (prev.some((s) => s.id === drawing.id) ? prev : [...prev, drawing]));
     };
 
     // Listen for clear drawings event
     const handleDrawingsCleared = () => {
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      setStrokes([]);
+      setRemoteStrokes({});
     };
 
     onSocketEvent('updateStroke', handleUpdateStroke);
+    onSocketEvent('drawingSaved', handleDrawingSaved);
     onSocketEvent('drawingsCleared', handleDrawingsCleared);
 
     return () => {
       offSocketEvent('updateStroke', handleUpdateStroke);
+      offSocketEvent('drawingSaved', handleDrawingSaved);
       offSocketEvent('drawingsCleared', handleDrawingsCleared);
     };
-  }, [sessionId, userId]);
+  }, [sessionId]);
 
-  const handleCanvasClick = (event) => {
-    if (!onCanvasClick || !enableInteraction || isDrawing) return;
-    
-    // Calculate normalized device coordinates
-    const canvas = canvasRef.current;
-    const rect = canvas.getBoundingClientRect();
-    const x = ((event.clientX - rect.left) / rect.width) * 2 - 1;
-    const y = -((event.clientY - rect.top) / rect.height) * 2 + 1;
-    
-    onCanvasClick({ x, y });
-  };
-
+  // Owner only; the server confirms by sending drawingsCleared to everyone
   const handleClearDrawings = () => {
-    if (!drawCanvasRef.current) return;
-    const ctx = drawCanvasRef.current.getContext('2d');
-    ctx.clearRect(0, 0, drawCanvasRef.current.width, drawCanvasRef.current.height);
-    // Emit clear event to all users
-    clearDrawingsSocket(sessionId, userId);
+    clearDrawingsSocket(sessionId);
   };
+
+  const visibleLayers = { ...DEFAULT_LAYERS, ...layers };
+  const sceneSize = bounds ? bounds.maxDim : 2;
+  const markerSize = sceneSize * 0.012;
+  const gridSize = sceneSize * 3;
+  const gridPosition = bounds ? [bounds.center[0], bounds.min[1], bounds.center[2]] : [0, -1, 0];
+  const objectsKey = `${modelKey}|${visibleLayers.shapes ? shapes.map((s) => s.id).join(',') : ''}`;
+
+  const measurementGroups = measurementMode ? groupMeasurements(measurementMode, measurePoints) : [];
+  const measurementResults = measurementGroups.filter((g) => g.complete);
+  const pointsPerMeasurement = measurementMode === 'angle' ? 3 : 2;
+  const pointsRemaining = pointsPerMeasurement - (measurePoints.length % pointsPerMeasurement);
+  const measurementHint = pointsRemaining === pointsPerMeasurement
+    ? (measurementMode === 'angle'
+        ? 'Click three points on the model: start, corner, end.'
+        : 'Click two points on the model or a shape.')
+    : `Click ${pointsRemaining} more point${pointsRemaining > 1 ? 's' : ''}.`;
+
+  const selectedLabel = selectedObject === MODEL_ID
+    ? 'Model'
+    : shapes.find((s) => s.id === selectedObject)?.name;
+  // Viewers can't move the shared model or shapes
+  const transformLocked = !!transformMode && !!selectedLabel && !canEditScene;
+  const liveStrokes = [...Object.values(remoteStrokes), ...(myStroke ? [myStroke] : [])];
+  const TransformIcon = transformMode ? TRANSFORM_LABELS[transformMode].icon : null;
 
   return (
-    <div ref={canvasRef} className="relative w-full h-full">
+    <div className="relative w-full h-full">
       {/* Three.js Canvas */}
-      <div className="w-full h-full" onClick={handleCanvasClick}>
-        <Canvas shadows>
+      <div className="w-full h-full">
+        <Canvas shadows onPointerMissed={handlePointerMissed}>
           <PerspectiveCamera makeDefault position={[0, 0, 5]} />
-          
-          <CameraController 
+
+          <CameraController
             onCameraChange={onCameraChange}
             externalCamera={externalCamera}
             disabled={isDrawing}
+            apiRef={cameraApiRef}
           />
-          
-          {/* Lighting */}
-          <ambientLight intensity={lighting?.ambient || 0.5} />
-          <directionalLight 
-            position={[10, 10, 5]} 
-            intensity={lighting?.directional || 1} 
-            castShadow 
+
+          {/* Lighting (?? so a slider at 0 really turns the light off) */}
+          <ambientLight intensity={lighting?.ambient ?? 0.5} />
+          <directionalLight
+            position={[10, 10, 5]}
+            intensity={lighting?.directional ?? 1}
+            castShadow
           />
-          <pointLight 
-            position={[0, 10, 0]} 
-            intensity={lighting?.point || 0.5} 
+          <pointLight
+            position={[0, 10, 0]}
+            intensity={lighting?.point ?? 0.5}
           />
-          
+
+          {visibleLayers.grid && (
+            <gridHelper args={[gridSize, 20, '#6366f1', '#374151']} position={gridPosition} />
+          )}
+
           {/* Model */}
           <Suspense fallback={<Loader />}>
-            <Model 
-              url={url} 
+            <Model
+              url={url}
               fileType={fileType}
-              onAnnotationClick={onAnnotationClick}
+              visible={visibleLayers.models}
+              transform={modelTransform}
+              materialOverrides={modelMaterial}
+              onLoaded={handleModelLoaded}
+              onPick={handlePick(MODEL_ID)}
             />
           </Suspense>
-        
-        {/* Shapes */}
-        {shapes.map((shape) => (
-          <Shape3D
-            key={shape.id}
-            shape={shape}
-            isSelected={selectedShape === shape.id}
-            material={material}
-          />
-        ))}
-        
-        {/* Annotations */}
-        {annotations.map((annotation) => (
-          <AnnotationMarker
-            key={annotation._id}
-            annotation={annotation}
-            onClick={onAnnotationClick}
-          />
-        ))}
-      </Canvas>
-      </div>
-      
-      {/* Drawing Overlay */}
-      <canvas
-        ref={drawCanvasRef}
-        id="draw-layer"
-        className={`absolute top-0 left-0 w-full h-full ${
-          isDrawing ? 'pointer-events-auto' : 'pointer-events-none'
-        }`}
-        style={{ zIndex: 10 }}
-      />
-      
-      {/* Drawing Controls */}
-      <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 z-20">
-        <div className="bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl overflow-hidden">
-          <div className="bg-dark-surface-secondary/80 px-3 py-2 border-b border-dark-border-subtle">
-            <h3 className="text-xs font-semibold text-dark-text-primary tracking-wide uppercase">Drawing Tools</h3>
-          </div>
-          
-          <div className="p-3 space-y-2">
-            <button
-              onClick={() => setIsDrawing(!isDrawing)}
-              className={`w-full px-4 py-2.5 rounded-lg transition-all duration-200 flex items-center justify-center space-x-2 font-medium ${
-                isDrawing 
-                  ? 'bg-cosmic-600 text-white shadow-lg shadow-cosmic-600/30 ring-2 ring-cosmic-500/50' 
-                  : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
-              }`}
-              title="Toggle Draw Mode"
-            >
-              <Edit3 className="w-4 h-4" />
-              <span className="text-sm">{isDrawing ? 'Drawing...' : 'Draw'}</span>
-            </button>
-            
-            {isDrawing && (
+
+          {/* Shapes */}
+          {visibleLayers.shapes && shapes.map((shape) => (
+            <Shape3D
+              key={shape.id}
+              shape={shape}
+              onClick={handlePick(shape.id)}
+            />
+          ))}
+
+          {/* Annotations and drawings are stored in model space and move with the model */}
+          <ModelSpace modelRef={modelRef}>
+            {visibleLayers.annotations && annotations.map((annotation) => (
+              <AnnotationMarker
+                key={annotation._id}
+                annotation={annotation}
+                onClick={onAnnotationClick}
+                size={markerSize * 1.5}
+              />
+            ))}
+            {visibleLayers.drawings && (
               <>
-                <div className="pt-2 border-t border-dark-border-subtle">
-                  <label className="text-xs font-medium text-dark-text-tertiary block mb-2">Pen Color</label>
-                  <div className="flex items-center space-x-2">
-                    <input
-                      type="color"
-                      value={drawColor}
-                      onChange={(e) => setDrawColor(e.target.value)}
-                      className="w-10 h-10 rounded-lg cursor-pointer border-2 border-dark-border-default"
-                      title="Pick color"
-                    />
-                    <span className="text-xs font-mono text-dark-text-secondary">{drawColor}</span>
-                  </div>
-                </div>
-                
-                <button
-                  onClick={handleClearDrawings}
-                  className="w-full px-4 py-2.5 bg-red-600/10 text-red-400 rounded-lg hover:bg-red-600 hover:text-white transition-all duration-200 flex items-center justify-center space-x-2 font-medium"
-                  title="Clear all drawings"
-                >
-                  <Trash2 className="w-4 h-4" />
-                  <span className="text-sm">Clear All</span>
-                </button>
+                <Strokes strokes={strokes} />
+                <Strokes strokes={liveStrokes} />
               </>
+            )}
+          </ModelSpace>
+
+          <DrawingPicker apiRef={drawPickerRef} offset={sceneSize * 0.004} />
+
+          <Measurements groups={measurementGroups} markerSize={markerSize} />
+
+          <SelectionTools
+            selectedObject={selectedObject}
+            transformMode={transformLocked ? null : transformMode}
+            objectsKey={objectsKey}
+            onTransformChange={handleTransformChange}
+            onTransformEnd={handleTransformEnd}
+          />
+        </Canvas>
+      </div>
+
+      {/* Captures the pointer while drawing; strokes themselves are 3D lines in the scene */}
+      {isDrawing && (
+        <div
+          className="absolute inset-0 z-10 cursor-crosshair touch-none"
+          onPointerDown={handleDrawStart}
+          onPointerMove={handleDrawMove}
+          onPointerUp={handleDrawEnd}
+          onPointerCancel={handleDrawEnd}
+        />
+      )}
+
+      {/* Transform status */}
+      {transformMode && (
+        <div className="absolute top-4 right-4 z-20 max-w-xs bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl px-3 py-2 flex items-center gap-2">
+          <TransformIcon className="w-4 h-4 text-cosmic-400 shrink-0" />
+          <p className="text-xs text-dark-text-secondary">
+            {transformLocked ? (
+              <>{selectedLabel} is view-only for you. Ask the owner for editor access.</>
+            ) : selectedLabel ? (
+              <>
+                <span className="font-semibold text-dark-text-primary">{TRANSFORM_LABELS[transformMode].label}</span>
+                {' '}{selectedLabel}: drag the gizmo. Esc to exit.
+              </>
+            ) : (
+              'Click the model or a shape to transform it.'
+            )}
+          </p>
+        </div>
+      )}
+
+      {/* Measurement panel */}
+      {measurementMode && (
+        <div className="absolute top-4 right-4 z-20 w-64 bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl overflow-hidden">
+          <div className="bg-dark-surface-secondary/80 pl-3 pr-1.5 py-1.5 border-b border-dark-border-subtle flex items-center justify-between">
+            <h3 className="text-xs font-semibold text-dark-text-primary tracking-wide uppercase flex items-center gap-2">
+              <Ruler className="w-3.5 h-3.5" />
+              {measurementMode === 'angle' ? 'Measure Angle' : 'Measure Distance'}
+            </h3>
+            <button
+              onClick={() => onMeasurementModeChange?.(null)}
+              className="p-1 rounded-md text-dark-text-tertiary hover:text-white hover:bg-dark-surface-tertiary transition-colors"
+              title="Exit measurement"
+              aria-label="Exit measurement"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+          <div className="p-3 space-y-3">
+            <p className="text-xs text-dark-text-tertiary">{measurementHint}</p>
+            {measurementResults.length > 0 && (
+              <ul className="space-y-1 max-h-40 overflow-y-auto">
+                {measurementResults.map((result, i) => (
+                  <li key={i} className="flex items-center justify-between text-sm">
+                    <span className="text-dark-text-muted">#{i + 1}</span>
+                    <span className="font-mono text-yellow-300">{result.label}</span>
+                  </li>
+                ))}
+              </ul>
+            )}
+            {measurePoints.length > 0 && (
+              <button
+                onClick={() => setMeasurePoints([])}
+                className="w-full px-3 py-2 text-xs font-medium bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200"
+              >
+                Clear measurements
+              </button>
             )}
           </div>
         </div>
+      )}
+
+      {/* Drawing Controls */}
+      <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 z-20">
+        {showDrawControls ? (
+          <div className="bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl overflow-hidden">
+            <div className="bg-dark-surface-secondary/80 pl-3 pr-1.5 py-1.5 border-b border-dark-border-subtle flex items-center justify-between gap-4">
+              <h3 className="text-xs font-semibold text-dark-text-primary tracking-wide uppercase">Drawing Tools</h3>
+              <button
+                onClick={() => setShowDrawControls(false)}
+                className="p-1 rounded-md text-dark-text-tertiary hover:text-white hover:bg-dark-surface-tertiary transition-colors"
+                title="Minimize"
+                aria-label="Minimize drawing tools"
+              >
+                <Minus className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-3 space-y-2">
+              <button
+                onClick={() => setIsDrawing(!isDrawing)}
+                className={`w-full px-4 py-2.5 rounded-lg transition-all duration-200 flex items-center justify-center space-x-2 font-medium ${
+                  isDrawing
+                    ? 'bg-cosmic-600 text-white shadow-lg shadow-cosmic-600/30 ring-2 ring-cosmic-500/50'
+                    : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
+                }`}
+                title="Toggle Draw Mode"
+              >
+                <Edit3 className="w-4 h-4" />
+                <span className="text-sm">{isDrawing ? 'Drawing...' : 'Draw'}</span>
+              </button>
+
+              {isDrawing && (
+                <>
+                  <div className="pt-2 border-t border-dark-border-subtle">
+                    <label className="text-xs font-medium text-dark-text-tertiary block mb-2">Pen Color</label>
+                    <div className="flex items-center space-x-2">
+                      <input
+                        type="color"
+                        value={drawColor}
+                        onChange={(e) => setDrawColor(e.target.value)}
+                        className="w-10 h-10 rounded-lg cursor-pointer border-2 border-dark-border-default"
+                        title="Pick color"
+                      />
+                      <span className="text-xs font-mono text-dark-text-secondary">{drawColor}</span>
+                    </div>
+                  </div>
+
+                  {isOwner && (
+                    <button
+                      onClick={handleClearDrawings}
+                      className="w-full px-4 py-2.5 bg-red-600/10 text-red-400 rounded-lg hover:bg-red-600 hover:text-white transition-all duration-200 flex items-center justify-center space-x-2 font-medium"
+                      title="Clear all drawings for everyone"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                      <span className="text-sm">Clear All</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+        ) : (
+          <button
+            onClick={() => setShowDrawControls(true)}
+            className="px-3 py-2 bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl flex items-center gap-2 text-dark-text-secondary hover:text-white transition-colors"
+            title="Show drawing tools"
+            aria-label="Show drawing tools"
+          >
+            <Edit3 className="w-4 h-4" />
+            <span className="text-xs font-semibold uppercase tracking-wide">Drawing Tools</span>
+            {isDrawing && (
+              <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: drawColor }} title="Drawing is on" />
+            )}
+            <ChevronUp className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </div>
   );

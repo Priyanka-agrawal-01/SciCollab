@@ -4,6 +4,9 @@ import FileMetadata from '../models/FileMetadata.js';
 import Invitation from '../models/Invitation.js';
 import crypto from 'crypto';
 
+// Higher number = more access; accepting an invite never lowers someone's role
+const ROLE_RANK = { viewer: 1, editor: 2, owner: 3 };
+
 /**
  * Create new session
  * POST /api/sessions
@@ -688,16 +691,36 @@ export const joinViaInvitation = async (req, res) => {
       });
     }
 
-    // Check if user is already a participant
-    if (!session.isParticipant(req.userId)) {
+    const userId = req.userId.toString();
+    const existing = session.participants.filter(p => p.userId.toString() === userId);
+    let role = invitation.role;
+
+    if (existing.length === 0) {
       // Add user to session
       session.participants.push({
         userId: req.userId,
         role: invitation.role,
         joinedAt: new Date()
       });
-      await session.save();
+    } else {
+      // Already a participant: upgrade if the invite grants more access, never downgrade
+      const currentRole = existing.reduce(
+        (best, p) => (ROLE_RANK[p.role] > ROLE_RANK[best] ? p.role : best),
+        existing[0].role
+      );
+      role = ROLE_RANK[invitation.role] > ROLE_RANK[currentRole] ? invitation.role : currentRole;
+
+      // Keep a single entry for the user (older versions could add duplicates)
+      let kept = false;
+      session.participants = session.participants.filter(p => {
+        if (p.userId.toString() !== userId) return true;
+        if (kept) return false;
+        kept = true;
+        p.role = role;
+        return true;
+      });
     }
+    await session.save();
 
     // Mark invitation as used
     await invitation.markUsed(req.userId);
@@ -711,7 +734,7 @@ export const joinViaInvitation = async (req, res) => {
       message: 'Successfully joined session',
       data: {
         session,
-        role: invitation.role
+        role
       }
     });
   } catch (error) {
