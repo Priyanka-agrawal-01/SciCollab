@@ -91,25 +91,30 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
 
   if (!isOpen) return null;
 
+  // Quick Actions share the most recently created invitation link
+  const shareUrl = currentInvite?.inviteUrl;
+
   return (
-    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
-      <div className="bg-white rounded-lg shadow-xl max-w-md w-full mx-4">
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      {/* text-gray-900 overrides the global text-white so form fields stay readable */}
+      <div className="bg-white text-gray-900 rounded-lg shadow-xl max-w-md w-full max-h-full flex flex-col">
         {/* Header */}
-        <div className="flex items-center justify-between p-6 border-b border-gray-200">
-          <div>
-            <h2 className="text-xl font-bold text-gray-900">Invite Collaborators</h2>
-            <p className="text-sm text-gray-600 mt-1">{sessionName}</p>
+        <div className="flex items-start justify-between gap-4 px-4 py-4 sm:px-6 sm:py-5 border-b border-gray-200 shrink-0">
+          <div className="min-w-0">
+            <h2 className="text-lg sm:text-xl font-bold text-gray-900">Invite Collaborators</h2>
+            <p className="text-sm text-gray-600 mt-1 truncate">{sessionName}</p>
           </div>
           <button
             onClick={onClose}
-            className="text-gray-400 hover:text-gray-600 transition-colors"
+            aria-label="Close"
+            className="shrink-0 p-1 -m-1 text-gray-400 hover:text-gray-600 transition-colors"
           >
             <X className="w-6 h-6" />
           </button>
         </div>
 
-        {/* Content */}
-        <div className="p-6 space-y-6">
+        {/* Content (scrolls when the viewport is short) */}
+        <div className="p-4 sm:p-6 space-y-5 sm:space-y-6 overflow-y-auto overscroll-contain min-h-0">
           {/* Generate New Invitation */}
           <div>
             <div className="flex items-center justify-between mb-3">
@@ -147,16 +152,16 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
           {currentInvite && (
             <div className="p-4 bg-green-50 border border-green-200 rounded-lg">
               <p className="text-sm font-medium text-green-900 mb-2">Latest Invitation Created!</p>
-              <div className="flex space-x-2">
+              <div className="flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={currentInvite.inviteUrl}
                   readOnly
-                  className="flex-1 px-3 py-2 border border-green-300 rounded-lg bg-white text-gray-700 text-sm"
+                  className="w-full sm:flex-1 min-w-0 px-3 py-2 border border-green-300 rounded-lg bg-white text-gray-700 text-sm"
                 />
                 <button
                   onClick={() => handleCopyLink(currentInvite.inviteUrl)}
-                  className="px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center space-x-2"
+                  className="shrink-0 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors flex items-center justify-center space-x-2"
                 >
                   {copied ? (
                     <>
@@ -218,14 +223,20 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
           {/* Quick Actions */}
           <div className="pt-4 border-t border-gray-200">
             <p className="text-sm font-medium text-gray-700 mb-3">Quick Actions</p>
+            {!shareUrl && (
+              <p className="text-xs text-gray-500 mb-3">
+                Create an invitation link first to share it.
+              </p>
+            )}
             <div className="space-y-2">
               <button
                 onClick={() => {
                   const message = `Join my 3D collaboration session: ${sessionName}\n${shareUrl}`;
                   const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(message)}`;
-                  window.open(whatsappUrl, '_blank');
+                  window.open(whatsappUrl, '_blank', 'noopener,noreferrer');
                 }}
-                className="w-full px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm"
+                disabled={!shareUrl}
+                className="w-full px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors text-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Share via WhatsApp
               </button>
@@ -235,7 +246,8 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
                   const body = encodeURIComponent(`I'd like to invite you to collaborate on a 3D model.\n\nSession: ${sessionName}\nJoin here: ${shareUrl}`);
                   window.location.href = `mailto:?subject=${subject}&body=${body}`;
                 }}
-                className="w-full px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors text-sm"
+                disabled={!shareUrl}
+                className="w-full px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors text-sm disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Share via Email Client
               </button>
@@ -244,7 +256,7 @@ const InviteModal = ({ isOpen, onClose, sessionId, sessionName }) => {
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 bg-gray-50 rounded-b-lg">
+        <div className="px-4 py-3 sm:px-6 sm:py-4 bg-gray-50 rounded-b-lg border-t border-gray-200 shrink-0">
           <p className="text-xs text-gray-600">
             <strong>Note:</strong> Collaborators will need to create an account or log in to join the session.
           </p>
