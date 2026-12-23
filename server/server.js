@@ -26,6 +26,7 @@ import { initializeShapeHandlers } from './src/sockets/shapes.js';
 
 // Import logger
 import logger from './src/utils/logger.js';
+import { maskMongoUri } from './src/utils/maskUri.js';
 
 // Initialize express app
 const app = express();
@@ -133,7 +134,7 @@ app.use(errorHandler);
 const connectDB = async () => {
   try {
     const mongoUri = process.env.MONGO_URI || 'mongodb://localhost:27017/vizdb';
-    console.log('Connecting to MongoDB:', mongoUri);
+    console.log('Connecting to MongoDB:', maskMongoUri(mongoUri));
     
     await mongoose.connect(mongoUri, {
       useNewUrlParser: true,
