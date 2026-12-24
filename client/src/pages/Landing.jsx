@@ -1,207 +1,178 @@
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
-import { Layers, Zap, Users, Globe, ArrowRight, Sparkles } from 'lucide-react';
-import CosmicBackground from '../components/CosmicBackground';
+import AppPreview from '../components/AppPreview';
+import Avatar from '../components/Avatar';
+import Logo from '../components/Logo';
+import StudioScene from '../components/StudioScene';
+import { MAX_UPLOAD_MB } from '../utils/scene';
+
+const MODELS = [
+  { id: 'dna', label: 'DNA' },
+  { id: 'molecule', label: 'Molecule' },
+  { id: 'gears', label: 'Gear set' }
+];
+
+// Same names and colours as FINISHES in studioModels.js, which would load the 3D library here
+const FINISHES = [
+  { id: 'orange', label: 'Orange', color: '#ff4a12' },
+  { id: 'green', label: 'Green', color: '#08794a' },
+  { id: 'blue', label: 'Blue', color: '#1f6feb' },
+  { id: 'black', label: 'Black', color: '#202327' }
+];
+
+const FEATURES = [
+  {
+    picture: 'measure',
+    title: 'Measure',
+    text: 'Click two points for a distance, or three for an angle.',
+    overlay: (
+      <>
+        <svg viewBox="0 0 100 100" className="absolute inset-0 h-full w-full" stroke="#fff" strokeWidth="0.8">
+          <path d="M9.2 49.7 24.1 48.1" stroke="#1f6feb" strokeWidth="1.2" />
+          <circle cx="9.2" cy="49.7" r="2.2" fill="#1f6feb" />
+          <circle cx="24.1" cy="48.1" r="2.2" fill="#1f6feb" />
+        </svg>
+        <span className="absolute left-[3%] top-[58%] rounded-lg bg-ink px-2 py-1 font-mono text-xs text-white">1.236 units</span>
+      </>
+    )
+  },
+  {
+    picture: 'mark',
+    title: 'Mark it up',
+    text: 'Pin a comment to the exact spot, draw on the surface or add shapes.',
+    overlay: (
+      <>
+        <span className="absolute left-[52%] top-[56%] -ml-2 -mt-2 h-4 w-4 rounded-full bg-accent ring-[3px] ring-white" />
+        <span className="absolute left-[56%] top-[60%] rounded-xl bg-white px-3 py-2 text-sm font-medium shadow-float">One base pair</span>
+      </>
+    )
+  },
+  {
+    picture: 'people',
+    title: 'Bring people in',
+    text: 'Send one link. You decide who can move things and who can look and comment.',
+    overlay: (
+      <span className="absolute bottom-4 left-4 flex -space-x-1.5 rounded-full bg-white p-1.5 shadow-float">
+        <Avatar name="Maya" color="#1f6feb" className="h-10 w-10 text-sm ring-2 ring-white" />
+        <Avatar name="Arjun" color="#08794a" className="h-10 w-10 text-sm ring-2 ring-white" />
+        <Avatar name="You" color="#111316" className="h-10 w-10 text-sm ring-2 ring-white" />
+      </span>
+    )
+  }
+];
+
+const Actions = ({ className = '' }) => (
+  <div className={`flex flex-wrap gap-3 ${className}`}>
+    <Link to="/register" className="btn btn-primary min-h-[52px] px-6">Create a free account</Link>
+    <Link to="/demo" className="btn btn-secondary min-h-[52px] px-6">Try the demo</Link>
+  </div>
+);
 
 const Landing = () => {
+  const [model, setModel] = useState('dna');
+  const [finish, setFinish] = useState('orange');
+  const [isLive, setIsLive] = useState(false); // the 3D object has loaded and can be changed
+
   return (
-    <div className="min-h-screen cosmic-bg relative overflow-hidden">
-      <CosmicBackground />
-      
-      {/* Header */}
-      <header className="px-4 py-6 relative z-10">
-        <div className="max-w-7xl mx-auto flex justify-between items-center">
-          <div className="flex items-center space-x-3 animate-slide-down">
-            <div className="relative">
-              <Layers className="w-10 h-10 text-cosmic-400 animate-float" />
-              <div className="absolute inset-0 blur-xl bg-cosmic-500 opacity-50 animate-pulse-slow"></div>
-            </div>
-            <span className="text-2xl font-display font-bold gradient-text-animated">SciCollab</span>
-          </div>
-          <div className="flex items-center space-x-2 sm:space-x-4 animate-slide-down">
-            <Link
-              to="/demo"
-              className="px-4 py-2 bg-gradient-to-r from-yellow-500 to-orange-500 text-white rounded-lg hover:from-yellow-600 hover:to-orange-600 transition-all font-medium shadow-glow-sm hover:shadow-glow-md transform hover:scale-105"
-            >
-              <span className="flex items-center space-x-2">
-                <Sparkles className="w-4 h-4" />
-                <span>Demo</span>
-              </span>
-            </Link>
-            <Link
-              to="/login"
-              className="px-2 sm:px-4 py-2 text-white hover:text-cosmic-300 font-medium transition-all hover:scale-105 whitespace-nowrap"
-            >
-              Sign In
-            </Link>
-            <Link
-              to="/register"
-              className="hidden sm:block px-6 py-2 btn btn-primary"
-            >
-              Get Started
-            </Link>
-          </div>
-        </div>
-      </header>
+    <div className="overflow-x-clip">
+      <section className="relative bg-stage lg:min-h-[max(640px,100svh)]">
+        <header className="relative z-20 flex items-center justify-between gap-3 px-5 py-4 sm:px-8 lg:px-[5vw]">
+          <Logo />
+          <nav className="flex items-center gap-1 sm:gap-2">
+            <Link to="/demo" className="hidden min-h-[44px] items-center rounded-xl px-3 font-medium hover:bg-white/60 sm:inline-flex">Demo</Link>
+            <Link to="/login" className="inline-flex min-h-[44px] items-center rounded-xl px-3 font-medium hover:bg-white/60">Sign in</Link>
+            <Link to="/register" className="btn btn-primary hidden sm:inline-flex">Create account</Link>
+          </nav>
+        </header>
 
-      {/* Hero Section */}
-      <section className="max-w-7xl mx-auto px-4 py-20 text-center relative z-10">
-        <div className="max-w-3xl mx-auto animate-fade-in">
-          <h1 className="text-4xl sm:text-5xl md:text-7xl font-display font-bold mb-6 animate-slide-up">
-            <span className="gradient-text-animated glow-text">
-              Collaborative 3D
-            </span>
-            <br />
-            <span className="text-white">
-              Scientific Visualization
-            </span>
-          </h1>
-          <p className="text-xl text-white/80 mb-8 animate-slide-up" style={{ animationDelay: '0.1s' }}>
-            Upload, visualize, and collaborate on 3D scientific datasets in real-time.
-            Perfect for research teams, educators, and professionals.
+        <div className="pointer-events-none relative z-10 max-w-[760px] px-5 pt-8 sm:px-8 lg:px-[5vw] lg:pb-32 lg:pt-[8vh]">
+          <h1 className="text-[clamp(42px,6vw,86px)] leading-[0.98]">Work on 3D models together, live</h1>
+          <p className="mb-8 mt-6 max-w-[440px] text-lg text-[#3a4047] sm:text-xl">
+            Open a molecule, a scan or a printed part in the browser and send one link.
+            Everyone can turn it, measure it and mark it up.
           </p>
-          <div className="flex flex-col sm:flex-row gap-4 justify-center animate-slide-up" style={{ animationDelay: '0.2s' }}>
-            <Link
-              to="/register"
-              className="px-8 py-4 btn btn-primary text-lg font-semibold flex items-center justify-center space-x-2 group"
-            >
-              <span>Start Free</span>
-              <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-            </Link>
-            <Link
-              to="/login"
-              className="px-8 py-4 btn btn-secondary text-lg font-semibold"
-            >
-              Sign In
-            </Link>
-          </div>
+          <Actions className="pointer-events-auto" />
         </div>
-        
-        {/* Floating 3D elements */}
-        <div className="absolute top-20 left-10 w-20 h-20 bg-cosmic-500/20 rounded-full blur-2xl animate-float"></div>
-        <div className="absolute bottom-20 right-10 w-32 h-32 bg-nebula-purple/20 rounded-full blur-3xl animate-float" style={{ animationDelay: '1s' }}></div>
-        <div className="absolute top-40 right-20 w-16 h-16 bg-nebula-cyan/20 rounded-full blur-2xl animate-float" style={{ animationDelay: '2s' }}></div>
+
+        <div className="relative h-[420px] lg:absolute lg:bottom-6 lg:left-[38%] lg:right-0 lg:top-10 lg:h-auto">
+          <StudioScene model={model} finish={finish} onReady={() => setIsLive(true)} />
+        </div>
+
+        {isLive && (
+          <div className="relative z-20 flex justify-center px-4 pb-6 lg:absolute lg:bottom-6 lg:right-[5vw] lg:p-0">
+            <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 rounded-2xl bg-white p-1.5 shadow-float">
+              <div role="group" aria-label="3D model" className="flex">
+                {MODELS.map(({ id, label }) => (
+                  <button
+                    key={id}
+                    onClick={() => setModel(id)}
+                    aria-pressed={model === id}
+                    className={`min-h-[44px] rounded-xl px-3.5 text-sm font-medium transition-colors ${model === id ? 'bg-ink text-white' : 'hover:bg-field'}`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+              <div role="group" aria-label="Colour" className="flex">
+                {FINISHES.map(({ id, label, color }) => (
+                  <button
+                    key={id}
+                    onClick={() => setFinish(id)}
+                    aria-pressed={finish === id}
+                    aria-label={label}
+                    title={label}
+                    className="flex h-11 w-11 items-center justify-center rounded-xl"
+                  >
+                    <span
+                      className={`h-7 w-7 rounded-full ring-offset-2 ${finish === id ? 'ring-2 ring-ink' : ''}`}
+                      style={{ backgroundColor: color }}
+                    />
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        )}
       </section>
 
-      {/* Features Section */}
-      <section className="max-w-7xl mx-auto px-4 py-16 relative z-10">
-        <h2 className="text-4xl font-display font-bold text-center mb-4">
-          <span className="gradient-text-animated">Why Choose SciCollab?</span>
+      <section className="bg-white px-4 py-16 sm:px-8 sm:py-24 lg:px-[5vw]">
+        <h2 className="mx-auto mb-10 max-w-[15em] text-center text-[clamp(30px,4vw,54px)] leading-[1.05] sm:mb-12">
+          The model stays in the middle. Your team works around it.
         </h2>
-        <p className="text-center text-white/70 mb-12 text-lg">Powerful features for modern scientific collaboration</p>
-        <div className="grid md:grid-cols-3 gap-8">
-          {/* Feature 1 */}
-          <div className="card card-3d group">
-            <div className="w-16 h-16 bg-gradient-to-br from-cosmic-500 to-cosmic-600 rounded-2xl flex items-center justify-center mb-4 shadow-cosmic group-hover:shadow-cosmic-lg transition-all">
-              <Zap className="w-8 h-8 text-white" />
-            </div>
-            <h3 className="text-xl font-display font-bold text-white mb-3">
-              Real-Time Collaboration
-            </h3>
-            <p className="text-white/70">
-              Work together with your team in real-time. See camera movements, annotations, 
-              and changes instantly across all connected users.
-            </p>
-          </div>
+        <AppPreview finish={finish} />
+      </section>
 
-          {/* Feature 2 */}
-          <div className="card card-3d group" style={{ animationDelay: '0.1s' }}>
-            <div className="w-16 h-16 bg-gradient-to-br from-nebula-purple to-nebula-pink rounded-2xl flex items-center justify-center mb-4 shadow-cosmic group-hover:shadow-cosmic-lg transition-all">
-              <Users className="w-8 h-8 text-white" />
-            </div>
-            <h3 className="text-xl font-display font-bold text-white mb-3">
-              Interactive Annotations
-            </h3>
-            <p className="text-white/70">
-              Add 3D markers, notes, and measurements directly on your models. 
-              Collaborate with your team using built-in chat functionality.
-            </p>
-          </div>
-
-          {/* Feature 3 */}
-          <div className="card card-3d group" style={{ animationDelay: '0.2s' }}>
-            <div className="w-16 h-16 bg-gradient-to-br from-nebula-blue to-nebula-cyan rounded-2xl flex items-center justify-center mb-4 shadow-cosmic group-hover:shadow-cosmic-lg transition-all">
-              <Globe className="w-8 h-8 text-white" />
-            </div>
-            <h3 className="text-xl font-display font-bold text-white mb-3">
-              Multiple 3D Formats
-            </h3>
-            <p className="text-white/70">
-              Support for GLB, GLTF, OBJ, PLY, and STL file formats. 
-              Upload models up to 100MB and visualize them instantly.
-            </p>
-          </div>
+      <section className="bg-white pb-20 sm:pb-28">
+        <div className="mx-auto grid max-w-[1240px] gap-10 px-4 sm:px-8 md:grid-cols-3 md:gap-6 lg:gap-8">
+          {FEATURES.map(({ picture, title, text, overlay }) => (
+            <article key={picture}>
+              <div className="relative overflow-hidden rounded-panel bg-gradient-to-b from-field to-[#d3d7dd]" aria-hidden="true">
+                <img
+                  src={`/studio/${picture}-${finish}.webp`}
+                  alt=""
+                  width="800"
+                  height="800"
+                  loading="lazy"
+                  className="aspect-square w-full"
+                />
+                {overlay}
+              </div>
+              <h3 className="mb-1.5 mt-5 text-2xl">{title}</h3>
+              <p className="text-muted">{text}</p>
+            </article>
+          ))}
         </div>
       </section>
 
-      {/* Use Cases Section */}
-      <section className="py-16 relative z-10">
-        <div className="max-w-7xl mx-auto px-4">
-          <h2 className="text-4xl font-display font-bold text-center mb-4">
-            <span className="gradient-text-animated">Perfect For</span>
-          </h2>
-          <p className="text-center text-white/70 mb-12 text-lg">Empowering diverse teams across industries</p>
-          <div className="grid md:grid-cols-3 gap-8">
-            <div className="text-center glass-card p-8 transform hover:scale-105 transition-all duration-300">
-              <div className="text-6xl mb-4 animate-float">🔬</div>
-              <h3 className="text-xl font-display font-bold text-white mb-2">Researchers</h3>
-              <p className="text-white/70">
-                Collaborate on molecular structures, medical scans, and scientific data
-              </p>
-            </div>
-            <div className="text-center glass-card p-8 transform hover:scale-105 transition-all duration-300" style={{ animationDelay: '0.1s' }}>
-              <div className="text-6xl mb-4 animate-float" style={{ animationDelay: '1s' }}>🎓</div>
-              <h3 className="text-xl font-display font-bold text-white mb-2">Educators</h3>
-              <p className="text-white/70">
-                Teach with interactive 3D models and engage students in real-time
-              </p>
-            </div>
-            <div className="text-center glass-card p-8 transform hover:scale-105 transition-all duration-300" style={{ animationDelay: '0.2s' }}>
-              <div className="text-6xl mb-4 animate-float" style={{ animationDelay: '2s' }}>🏢</div>
-              <h3 className="text-xl font-display font-bold text-white mb-2">Teams</h3>
-              <p className="text-white/70">
-                Review designs, prototypes, and collaborate across departments
-              </p>
-            </div>
-          </div>
-        </div>
+      <section className="px-4 py-20 text-center sm:py-28">
+        <h2 className="text-[clamp(34px,5vw,64px)] leading-[1.02]">Open your first model</h2>
+        <p className="mb-8 mt-4 text-lg text-muted">GLB, GLTF, OBJ, PLY and STL files, up to {MAX_UPLOAD_MB} MB.</p>
+        <Actions className="justify-center" />
       </section>
 
-      {/* CTA Section */}
-      <section className="max-w-7xl mx-auto px-4 py-20 text-center relative z-10">
-        <div className="glass-card p-12 relative overflow-hidden group">
-          <div className="absolute inset-0 bg-gradient-to-r from-cosmic-600/20 to-nebula-purple/20 opacity-0 group-hover:opacity-100 transition-opacity duration-500"></div>
-          <div className="relative z-10">
-            <h2 className="text-5xl font-display font-bold mb-4">
-              <span className="gradient-text-animated glow-text">Ready to Get Started?</span>
-            </h2>
-            <p className="text-xl mb-8 text-white/80">
-              Join researchers and teams collaborating on 3D scientific data
-            </p>
-            <Link
-              to="/register"
-              className="inline-flex items-center space-x-2 px-8 py-4 bg-white text-cosmic-900 text-lg rounded-lg hover:bg-white/90 transition-all font-semibold shadow-cosmic hover:shadow-cosmic-lg transform hover:scale-105 group"
-            >
-              <span>Create Free Account</span>
-              <ArrowRight className="w-5 h-5 group-hover:translate-x-1 transition-transform" />
-            </Link>
-          </div>
-        </div>
-      </section>
-
-      {/* Footer */}
-      <footer className="bg-black/30 backdrop-blur-md text-white py-8 border-t border-white/10 relative z-10">
-        <div className="max-w-7xl mx-auto px-4 text-center">
-          <div className="flex items-center justify-center space-x-2 mb-4">
-            <Layers className="w-6 h-6 text-cosmic-400 animate-pulse-slow" />
-            <span className="text-lg font-display font-semibold gradient-text-animated">SciCollab</span>
-          </div>
-          <p className="text-white/60 text-sm">
-            Collaborative Scientific Visualization Platform
-          </p>
-          <p className="text-white/40 text-sm mt-2">
-            © {new Date().getFullYear()} SciCollab. All rights reserved.
-          </p>
-        </div>
+      <footer className="flex flex-wrap items-center justify-between gap-3 border-t border-[#cdd1d7] px-5 py-6 text-sm text-muted sm:px-8 lg:px-[5vw]">
+        <span className="text-ink"><Logo /></span>
+        <p>© {new Date().getFullYear()} SciCollab</p>
       </footer>
     </div>
   );

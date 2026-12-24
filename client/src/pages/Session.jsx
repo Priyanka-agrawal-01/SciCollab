@@ -1,33 +1,26 @@
 import { useCallback, useEffect, useState, useRef } from 'react';
 import { Link, useParams, useNavigate } from 'react-router-dom';
-import { 
-  MessageSquare, 
-  Users, 
-  Tag, 
-  Send, 
-  Download,
-  ArrowLeft,
-  AlertCircle,
-  FileText,
-  Save,
-  UserPlus,
-  Trash2,
-  X,
-  PanelLeft,
-  PanelRight
-} from 'lucide-react';
-import Viewer3D from '../components/Viewer3D';
-import ViewerControls from '../components/ViewerControls';
-import ShapeCreator from '../components/ShapeCreator';
+import { ArrowLeft, Camera, Link2, MapPin, MessageSquare, PanelRight, Save, Send, Trash2, Unlink2, UserPlus, X } from 'lucide-react';
+import Avatar from '../components/Avatar';
 import InviteModal from '../components/InviteModal';
-import SessionNotes from '../components/SessionNotes';
+import LightPanel from '../components/LightPanel';
+import MaterialPanel from '../components/MaterialPanel';
+import ObjectsPanel from '../components/ObjectsPanel';
+import PageLoader from '../components/PageLoader';
 import ParticipantsPanel from '../components/ParticipantsPanel';
+import SessionNotes from '../components/SessionNotes';
+import SessionToolbar from '../components/SessionToolbar';
+import ShapeCreator from '../components/ShapeCreator';
+import ToolCard from '../components/ToolCard';
+import { ColorField } from '../components/ToolFields';
+import Viewer3D from '../components/Viewer3D';
 import useSessionStore from '../store/sessionStore';
 import useAuthStore from '../store/authStore';
 import { sessionAPI, fileAPI, annotationAPI, getErrorMessage } from '../utils/api';
 import { MODEL_ID, DEFAULT_SHAPE_MATERIAL } from '../utils/scene';
 import { demoUser, getDemoSession } from '../utils/demoData';
 import { DEMO_MODELS } from '../utils/demoModels';
+import { groupMeasurements } from '../utils/measure';
 import { 
   initSocket, 
   joinSession, 
@@ -69,11 +62,17 @@ const readModelState = (modelState) => {
 };
 
 const SIDEBAR_TABS = [
-  { id: 'chat', label: 'Chat', icon: MessageSquare },
-  { id: 'annotations', label: 'Annotations', icon: Tag },
-  { id: 'notes', label: 'Notes', icon: FileText },
-  { id: 'people', label: 'People', icon: Users }
+  { id: 'chat', label: 'Chat' },
+  { id: 'annotations', label: 'Annotations' },
+  { id: 'notes', label: 'Notes' },
+  { id: 'people', label: 'People' }
 ];
+
+const TRANSFORM_TOOLS = { translate: 'Move', rotate: 'Rotate', scale: 'Scale' };
+
+const formatTime = (time) => new Date(time).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+
+const formatDateTime = (time) => new Date(time).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 const MAX_CHAT_LENGTH = 2000;
 const MAX_ANNOTATION_LENGTH = 1000;
@@ -137,22 +136,26 @@ const Session = ({ demo = false }) => {
   const [showOffline, setShowOffline] = useState(false);
   const [sidebarTab, setSidebarTab] = useState('chat');
   const [chatInput, setChatInput] = useState('');
-  const [annotationMode, setAnnotationMode] = useState(false);
   const [annotationText, setAnnotationText] = useState('');
-  const [annotationColor, setAnnotationColor] = useState('#ff0000');
+  const [annotationColor, setAnnotationColor] = useState('#ff4a12');
   const [pendingAnnotationCoords, setPendingAnnotationCoords] = useState(null);
   const [externalCamera, setExternalCamera] = useState(null);
   const [shareView, setShareView] = useState(true); // move together with the others' cameras
   const shareViewRef = useRef(shareView);
   shareViewRef.current = shareView;
   const [showInviteModal, setShowInviteModal] = useState(false);
-  // Side panels start hidden on narrow windows so the 3D view keeps usable space
-  const [showControls, setShowControls] = useState(() => window.innerWidth >= 768);
-  const [showSidebar, setShowSidebar] = useState(() => window.innerWidth >= 1024);
-  
-  // Viewer controls state
-  const [transformMode, setTransformMode] = useState(null);
-  const [measurementMode, setMeasurementMode] = useState(null);
+  const [showSidebar, setShowSidebar] = useState(() => window.innerWidth >= 1024); // hidden on narrow windows
+
+  // One tool is in use at a time: 'translate', 'rotate', 'scale', 'distance', 'angle', 'annotate', 'draw' or null
+  const [activeTool, setActiveTool] = useState(null);
+  const [openPanel, setOpenPanel] = useState(null); // 'shapes', 'material', 'light', 'objects' or null
+  const [measurePoints, setMeasurePoints] = useState([]);
+  const [drawColor, setDrawColor] = useState('#1f6feb');
+  const transformMode = TRANSFORM_TOOLS[activeTool] ? activeTool : null;
+  const measurementMode = activeTool === 'distance' || activeTool === 'angle' ? activeTool : null;
+  const annotationMode = activeTool === 'annotate';
+  const isDrawing = activeTool === 'draw';
+
   const [layers, setLayers] = useState({ models: true, shapes: true, annotations: true, drawings: true, grid: true });
   const [shapes, setShapes] = useState([]);
   const [selectedObject, setSelectedObject] = useState(null); // MODEL_ID, a shape id, or null
@@ -219,22 +222,18 @@ const Session = ({ demo = false }) => {
       setShowOffline(false);
       return;
     }
+    // Drawings and annotations made now would be lost
+    setActiveTool((tool) => (tool === 'draw' || tool === 'annotate' ? null : tool));
     const timer = setTimeout(() => setShowOffline(true), 3000);
     return () => clearTimeout(timer);
   }, [isLive]);
 
-  // Show/hide the side panels when the window crosses a size breakpoint (manual toggles work in between)
+  // Show/hide the side panel when the window crosses the size breakpoint (the button works in between)
   useEffect(() => {
-    const controlsQuery = window.matchMedia('(min-width: 768px)');
     const sidebarQuery = window.matchMedia('(min-width: 1024px)');
-    const syncControls = (e) => setShowControls(e.matches);
     const syncSidebar = (e) => setShowSidebar(e.matches);
-    controlsQuery.addEventListener('change', syncControls);
     sidebarQuery.addEventListener('change', syncSidebar);
-    return () => {
-      controlsQuery.removeEventListener('change', syncControls);
-      sidebarQuery.removeEventListener('change', syncSidebar);
-    };
+    return () => sidebarQuery.removeEventListener('change', syncSidebar);
   }, []);
 
   // Keyboard shortcuts for viewer tools; re-registered each render so handlers see current state
@@ -247,21 +246,21 @@ const Session = ({ demo = false }) => {
 
       switch (e.key.toLowerCase()) {
         case 'g':
-          handleTransformModeChange('translate');
+          selectTool('translate');
           break;
         case 'r':
-          handleTransformModeChange('rotate');
+          selectTool('rotate');
           break;
         case 's':
-          handleTransformModeChange('scale');
+          selectTool('scale');
           break;
         case 'delete':
         case 'backspace':
           if (canEditScene && selectedObject && selectedObject !== MODEL_ID) handleDeleteShape(selectedObject);
           break;
         case 'escape':
-          setTransformMode(null);
-          setMeasurementMode(null);
+          selectTool(null);
+          setOpenPanel(null);
           setSelectedObject(null);
           break;
       }
@@ -455,28 +454,27 @@ const Session = ({ demo = false }) => {
 
   // The viewer reports the 3D point clicked on the model or a shape
   const handleAnnotationPoint = (point) => {
-    if (!annotationMode) return;
-    setPendingAnnotationCoords(point);
+    if (annotationMode) setPendingAnnotationCoords(point);
   };
 
-  const handleToggleAnnotationMode = () => {
-    const next = !annotationMode;
-    setAnnotationMode(next);
-    if (next) {
-      setMeasurementMode(null);
-    } else {
-      setPendingAnnotationCoords(null);
-    }
+  // Choosing the active tool again turns it off
+  const selectTool = (tool) => {
+    const next = activeTool === tool ? null : tool;
+    setActiveTool(next);
+    setMeasurePoints([]);
+    setPendingAnnotationCoords(null);
+    // Transform the model when nothing else is selected
+    if (TRANSFORM_TOOLS[next] && !selectedObject) setSelectedObject(MODEL_ID);
   };
 
   const handleAddAnnotation = () => {
     if (!pendingAnnotationCoords) {
-      toast.error('Please click on the 3D model first');
+      toast.error('Click a spot on the model first');
       return;
     }
 
     if (!annotationText.trim()) {
-      toast.error('Please enter annotation text');
+      toast.error('Write something first');
       return;
     }
 
@@ -497,19 +495,7 @@ const Session = ({ demo = false }) => {
 
     // Reset
     setAnnotationText('');
-    setPendingAnnotationCoords(null);
-    setAnnotationMode(false);
-  };
-
-  // Viewer controls handlers
-  const handleTransformModeChange = (mode) => {
-    const next = transformMode === mode ? null : mode;
-    setTransformMode(next);
-    if (next) {
-      setMeasurementMode(null);
-      // Transform the model when nothing else is selected
-      if (!selectedObject) setSelectedObject(MODEL_ID);
-    }
+    selectTool(null);
   };
 
   // Owners and editors can change the model and shapes; viewers see them update live (the server enforces this too)
@@ -558,20 +544,6 @@ const Session = ({ demo = false }) => {
     }
   };
 
-  const handleMeasurementStart = (mode) => {
-    const next = measurementMode === mode ? null : mode;
-    setMeasurementMode(next);
-    if (next) {
-      setTransformMode(null);
-      setAnnotationMode(false);
-      setPendingAnnotationCoords(null);
-    }
-  };
-
-  const handleLightingChange = (newLighting) => {
-    setLighting(newLighting);
-  };
-
   const handleLayerToggle = (layer, visible) => {
     setLayers(prev => ({ ...prev, [layer]: visible }));
   };
@@ -579,7 +551,6 @@ const Session = ({ demo = false }) => {
   const handleResetCamera = () => {
     if (viewerRef.current && viewerRef.current.resetCamera) {
       viewerRef.current.resetCamera();
-      toast.success('Camera reset');
     }
   };
 
@@ -677,6 +648,10 @@ const Session = ({ demo = false }) => {
     }
   };
 
+  const handleClearDrawings = () => {
+    if (confirm('Delete all drawings for everyone in this session?')) viewerRef.current?.clearDrawings();
+  };
+
   const closeInviteModal = useCallback(() => setShowInviteModal(false), []);
 
   const handleSendChat = () => {
@@ -715,25 +690,15 @@ const Session = ({ demo = false }) => {
     });
   };
 
-  if (isLoading) {
-    return (
-      <div className="min-h-screen bg-gray-900 flex items-center justify-center">
-        <div className="text-center">
-          <div className="w-16 h-16 border-4 border-white border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
-          <p className="text-white text-lg">Loading session...</p>
-        </div>
-      </div>
-    );
-  }
+  if (isLoading) return <PageLoader label="Loading session..." />;
 
   if (loadError || !currentSession) {
     return (
-      <div className="min-h-screen bg-dark-bg-primary flex items-center justify-center p-6">
-        <div className="max-w-md text-center">
-          <AlertCircle className="w-14 h-14 text-red-400 mx-auto mb-4" />
-          <h1 className="text-2xl font-bold text-white mb-2">Couldn&apos;t open this session</h1>
-          <p className="text-white/70 mb-6">{loadError || 'Session not found'}</p>
-          <div className="flex flex-col sm:flex-row justify-center gap-3">
+      <div className="flex min-h-dvh items-center justify-center p-5">
+        <div className="panel max-w-md text-center">
+          <h1 className="mb-2 text-2xl">Couldn&apos;t open this session</h1>
+          <p className="mb-6 text-muted">{loadError || 'Session not found'}</p>
+          <div className="flex flex-wrap justify-center gap-3">
             <button onClick={loadSession} className="btn btn-primary">Try again</button>
             <Link to="/dashboard" className="btn btn-secondary">Back to dashboard</Link>
           </div>
@@ -742,185 +707,199 @@ const Session = ({ demo = false }) => {
     );
   }
 
+  const onlinePeople = (currentSession.participants || [])
+    .map((p) => p.userId)
+    .filter((person) => person?._id && activeUsers.includes(person._id));
+
+  const pointsPerMeasurement = measurementMode === 'angle' ? 3 : 2;
+  const pointsLeft = pointsPerMeasurement - (measurePoints.length % pointsPerMeasurement);
+  const measurements = measurementMode ? groupMeasurements(measurementMode, measurePoints).filter((g) => g.complete) : [];
+
+  // What the active tool needs from the person using it
+  const toolCard = {
+    transform: () => (
+      <ToolCard title={TRANSFORM_TOOLS[transformMode]} onClose={() => selectTool(null)}>
+        <p className="text-sm text-muted">
+          {!canEditScene
+            ? editLockReason
+            : selectedObject
+              ? `Drag the coloured handles on ${selectedShape ? selectedShape.name : 'the model'}.`
+              : 'Click the model or a shape.'}
+        </p>
+      </ToolCard>
+    ),
+    measure: () => (
+      <ToolCard title={measurementMode === 'angle' ? 'Measure an angle' : 'Measure a distance'} onClose={() => selectTool(null)}>
+        <p className="text-sm text-muted">
+          {pointsLeft < pointsPerMeasurement
+            ? `Click ${pointsLeft} more point${pointsLeft > 1 ? 's' : ''}.`
+            : measurementMode === 'angle'
+              ? 'Click three points on the model: start, corner, end.'
+              : 'Click two points on the model or a shape.'}
+        </p>
+        {measurements.length > 0 && (
+          <ol className="mt-3 max-h-40 space-y-1.5 overflow-y-auto">
+            {measurements.map(({ label }, i) => (
+              <li key={i} className="flex justify-between text-sm">
+                <span className="text-muted">{i + 1}</span>
+                <span className="font-mono">{label}</span>
+              </li>
+            ))}
+          </ol>
+        )}
+        {measurePoints.length > 0 && (
+          <button onClick={() => setMeasurePoints([])} className="btn mt-3 w-full bg-field text-sm hover:bg-line">
+            Clear measurements
+          </button>
+        )}
+      </ToolCard>
+    ),
+    annotate: () => (
+      <ToolCard title="Annotate" onClose={() => selectTool(null)}>
+        {pendingAnnotationCoords ? (
+          <div className="space-y-3">
+            <input
+              type="text"
+              placeholder="What should people see here?"
+              aria-label="Annotation text"
+              autoFocus
+              maxLength={MAX_ANNOTATION_LENGTH}
+              value={annotationText}
+              onChange={(e) => setAnnotationText(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') handleAddAnnotation();
+                if (e.key === 'Escape') selectTool(null);
+              }}
+              className="input"
+            />
+            <ColorField label="Colour" value={annotationColor} onChange={setAnnotationColor} />
+            <button onClick={handleAddAnnotation} className="btn btn-primary w-full">Add annotation</button>
+          </div>
+        ) : (
+          <p className="text-sm text-muted">Click the spot on the model you want to write about.</p>
+        )}
+      </ToolCard>
+    ),
+    draw: () => (
+      <ToolCard title="Draw" onClose={() => selectTool(null)}>
+        <p className="mb-3 text-sm text-muted">Draw on the model or in the space around it. Close this to turn the model again.</p>
+        <ColorField label="Pen colour" value={drawColor} onChange={setDrawColor} />
+        {isOwner && (
+          <button onClick={handleClearDrawings} className="btn mt-3 w-full bg-danger-soft text-sm text-danger hover:bg-[#fadcda]">
+            <Trash2 className="h-4 w-4" />
+            Clear all drawings
+          </button>
+        )}
+      </ToolCard>
+    )
+  }[transformMode ? 'transform' : measurementMode ? 'measure' : activeTool];
+
+  const closePanel = () => setOpenPanel(null);
+
   return (
-    <div className="h-dvh flex flex-col bg-dark-bg-primary">
-      {/* Invite Modal */}
+    <div className="flex h-dvh flex-col bg-white">
       <InviteModal
         isOpen={showInviteModal}
         onClose={closeInviteModal}
         sessionId={sessionId}
-        sessionName={currentSession?.name || 'Session'}
+        sessionName={currentSession.name}
       />
 
       {demo && (
-        <div className="bg-cosmic-600 text-white text-sm px-4 py-1.5 text-center">
-          Demo: try everything, nothing is saved.{' '}
-          <Link to="/register" className="underline font-medium">Create a free account</Link> to use your own models.
-        </div>
+        <p className="bg-ink px-4 py-2 text-center text-sm text-white">
+          Demo: nothing is saved.{' '}
+          <Link to="/register" className="font-medium underline underline-offset-4">Create an account</Link>
+          <span className="hidden sm:inline"> to use your own models.</span>
+        </p>
       )}
 
       {showOffline && !isLive && (
-        <div role="status" className="bg-amber-600 text-white text-sm px-4 py-1.5 text-center">
+        <p role="status" className="bg-warn px-4 py-2 text-center text-sm text-white">
           Connection lost. Reconnecting... Chat and editing are paused until then.
-        </div>
+        </p>
       )}
-      
-      {/* Header */}
-      <div className="bg-dark-surface-primary/95 backdrop-blur-xl border-b border-dark-border-default px-3 sm:px-6 py-3 sm:py-4 flex flex-wrap sm:flex-nowrap items-center justify-between gap-3 shadow-lg">
-        <div className="flex items-center gap-3 sm:gap-4 min-w-0">
+
+      <header className="flex flex-wrap items-center justify-end gap-1 border-b border-line px-2 py-2 sm:px-3">
+        <div className="flex min-w-[8rem] flex-1 items-center gap-1">
           <button
             onClick={() => navigate(demo ? '/demo' : '/dashboard')}
-            className="shrink-0 p-2 rounded-lg bg-dark-surface-tertiary hover:bg-dark-surface-tertiary/80 text-dark-text-secondary hover:text-white transition-all duration-200"
-            title={demo ? 'Back to demo sessions' : 'Back to Dashboard'}
+            className="btn-icon"
+            title={demo ? 'Back to the demo list' : 'Back to dashboard'}
             aria-label="Back"
           >
-            <ArrowLeft className="w-5 h-5" />
+            <ArrowLeft className="h-5 w-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-lg sm:text-xl font-bold text-dark-text-primary tracking-tight truncate">{currentSession?.name}</h1>
-            <div className="flex items-center space-x-3 mt-1 whitespace-nowrap">
-              <span className="inline-flex items-center text-xs font-medium text-dark-text-tertiary">
-                <span className={`w-2 h-2 rounded-full mr-1.5 animate-pulse ${isLive ? 'bg-green-500' : 'bg-amber-500'}`}></span>
-                {isLive ? `${activeUsers.length} active` : 'Connecting...'}
-              </span>
-              <span className="text-dark-text-muted">•</span>
-              <span className="text-xs font-medium text-dark-text-tertiary">
-                {annotations.length} {annotations.length === 1 ? 'annotation' : 'annotations'}
-              </span>
-            </div>
+            <h1 className="truncate text-lg leading-tight" title={currentSession.name}>{currentSession.name}</h1>
+            <p className="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted">
+              <span className={`h-2 w-2 rounded-full ${isLive ? 'bg-good' : 'bg-warn'}`}></span>
+              {isLive ? `${activeUsers.length} active` : 'Connecting...'}
+            </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {/* Primary Actions */}
-          <div className="flex items-center gap-2 pr-2 border-r border-dark-border-subtle">
-            {isOwner && !demo && <button
-              onClick={() => setShowInviteModal(true)}
-              className="px-3 lg:px-4 py-2 bg-gradient-to-r from-green-600 to-green-500 text-white rounded-lg hover:from-green-700 hover:to-green-600 transition-all duration-200 flex items-center gap-2 shadow-lg shadow-green-600/20 font-medium"
-              title="Invite Collaborators"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span className="text-sm hidden lg:inline">Invite</span>
-            </button>}
-            <button
-              onClick={handleToggleAnnotationMode}
-              disabled={!isLive}
-              aria-pressed={annotationMode}
-              className={`disabled:opacity-50 disabled:cursor-not-allowed px-3 lg:px-4 py-2 rounded-lg transition-all duration-200 flex items-center gap-2 font-medium ${
-                annotationMode
-                  ? 'bg-cosmic-600 text-white shadow-lg shadow-cosmic-600/30 ring-2 ring-cosmic-500/50'
-                  : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
-              }`}
-              title="Toggle Annotation Mode"
-            >
-              <Tag className="w-4 h-4" />
-              <span className="text-sm hidden lg:inline">Annotate</span>
-            </button>
-          </div>
+        <button
+          onClick={() => {
+            const isOpen = showSidebar && sidebarTab === 'people';
+            setSidebarTab('people');
+            setShowSidebar(!isOpen);
+          }}
+          className="flex min-h-[44px] items-center -space-x-0.5 rounded-xl px-2 hover:bg-field"
+          title="View participants"
+          aria-label="View participants"
+        >
+          {onlinePeople.slice(0, 3).map((person) => (
+            <Avatar key={person._id} id={person._id} name={person.name} className="h-8 w-8 text-xs ring-2 ring-white" />
+          ))}
+          {onlinePeople.length > 3 && (
+            <span className="inline-flex h-8 min-w-[2rem] items-center justify-center rounded-full bg-field px-1.5 text-xs font-medium ring-2 ring-white">
+              +{onlinePeople.length - 3}
+            </span>
+          )}
+        </button>
 
-          {/* Secondary Actions */}
-          <div className="flex items-center gap-2">
-            <button
-              onClick={() => setShowControls(!showControls)}
-              className={`p-2 rounded-lg transition-all duration-200 ${
-                showControls
-                  ? 'bg-cosmic-600/20 text-white ring-1 ring-cosmic-500/50'
-                  : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
-              }`}
-              title={showControls ? 'Hide viewer controls' : 'Show viewer controls'}
-              aria-pressed={showControls}
-            >
-              <PanelLeft className="w-5 h-5" />
-            </button>
-            <button
-              onClick={() => setShowSidebar(!showSidebar)}
-              className={`p-2 rounded-lg transition-all duration-200 ${
-                showSidebar
-                  ? 'bg-cosmic-600/20 text-white ring-1 ring-cosmic-500/50'
-                  : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
-              }`}
-              title={showSidebar ? 'Hide chat & annotations' : 'Show chat & annotations'}
-              aria-pressed={showSidebar}
-            >
-              <PanelRight className="w-5 h-5" />
-            </button>
-            {hasEditRole && !demo && <button
-              onClick={handleSaveSession}
-              disabled={!isLive}
-              className="disabled:opacity-50 disabled:cursor-not-allowed p-2 bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200"
-              title="Save this view as the starting view for everyone"
-            >
-              <Save className="w-5 h-5" />
-            </button>}
-            <button
-              onClick={handleDownloadSnapshot}
-              className="p-2 bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200"
-              title="Download Snapshot"
-            >
-              <Download className="w-5 h-5" />
-            </button>
-            <button
-              onClick={() => {
-                const isOpen = showSidebar && sidebarTab === 'people';
-                setSidebarTab('people');
-                setShowSidebar(!isOpen);
-              }}
-              className="p-2 bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200 relative"
-              title="View Participants"
-            >
-              <Users className="w-5 h-5" />
-              {activeUsers.length > 0 && (
-                <span className="absolute -top-1 -right-1 w-5 h-5 bg-cosmic-600 text-white text-xs font-bold rounded-full flex items-center justify-center">
-                  {activeUsers.length}
-                </span>
-              )}
-            </button>
-            {isOwner && !demo && (
-              <button
-                onClick={handleDeleteSession}
-                className="p-2 bg-red-600/10 text-red-400 rounded-lg hover:bg-red-600 hover:text-white transition-all duration-200"
-                title="Delete Session"
-              >
-                <Trash2 className="w-5 h-5" />
-              </button>
-            )}
-          </div>
-        </div>
-      </div>
+        {isOwner && !demo && (
+          <button onClick={handleDeleteSession} className="btn-icon text-danger enabled:hover:bg-danger-soft" title="Delete session" aria-label="Delete session">
+            <Trash2 className="h-5 w-5" />
+          </button>
+        )}
+        {hasEditRole && !demo && (
+          <button
+            onClick={handleSaveSession}
+            disabled={!isLive}
+            className="btn-icon"
+            title="Save this view as the starting view for everyone"
+            aria-label="Save this view"
+          >
+            <Save className="h-5 w-5" />
+          </button>
+        )}
+        <button onClick={handleDownloadSnapshot} className="btn-icon" title="Download snapshot" aria-label="Download snapshot">
+          <Camera className="h-5 w-5" />
+        </button>
+        {isOwner && !demo && (
+          <button onClick={() => setShowInviteModal(true)} className="btn btn-primary mx-1" title="Invite collaborators">
+            <UserPlus className="h-5 w-5" />
+            Invite
+          </button>
+        )}
+        <button
+          onClick={() => setShowSidebar(!showSidebar)}
+          className={`btn-icon ${showSidebar ? 'bg-field' : ''}`}
+          title={showSidebar ? 'Hide chat and notes' : 'Show chat and notes'}
+          aria-label="Chat and notes"
+          aria-pressed={showSidebar}
+        >
+          <MessageSquare className="h-5 w-5 lg:hidden" />
+          <PanelRight className="hidden h-5 w-5 lg:block" />
+        </button>
+      </header>
 
-      {/* Main content */}
-      <div className="relative flex-1 flex overflow-hidden min-h-0">
-        {/* Viewer controls (on narrow screens the side panels lie over the 3D view) */}
-        <div className={`${showControls ? 'flex' : 'hidden'} absolute inset-y-0 left-0 z-30 md:static w-60 xl:w-64 shrink-0 bg-dark-surface-primary/95 backdrop-blur-xl border-r border-dark-border-default flex-col shadow-2xl overflow-y-auto`}>
-          <ViewerControls
-            onTransformModeChange={handleTransformModeChange}
-            onMaterialChange={handleMaterialChange}
-            onMaterialReset={handleMaterialReset}
-            onMeasurementStart={handleMeasurementStart}
-            onLightingChange={handleLightingChange}
-            onLayerToggle={handleLayerToggle}
-            onResetCamera={handleResetCamera}
-            shareView={demo ? undefined : shareView}
-            onToggleShareView={handleToggleShareView}
-            onSelectObject={setSelectedObject}
-            onDeleteObject={handleDeleteShape}
-            canEditScene={canEditScene}
-            materialReadOnly={!canEditScene}
-            objects={sceneObjects}
-            selectedObject={selectedObject}
-            materialTarget={selectedShape ? selectedShape.name : 'Model'}
-            transformMode={transformMode}
-            measurementMode={measurementMode}
-            layers={layers}
-            material={activeMaterial}
-            lighting={lighting}
-          />
-        </div>
-
-        {/* 3D Viewer (min-w-0 lets it shrink; otherwise the canvas width squeezes the side panels to nothing) */}
-        <div className="flex-1 relative min-w-0">
-          {(demo || (fileUrl && fileType)) && (
-            <>
+      <main className="relative flex min-h-0 flex-1 overflow-hidden">
+        {/* min-w-0 lets the 3D view shrink; otherwise the canvas width squeezes the side panel to nothing */}
+        <div className="relative flex min-w-0 flex-1 flex-col">
+          <div className="relative min-h-0 flex-1 bg-stage">
+            {(demo || (fileUrl && fileType)) && (
               <Viewer3D
                 ref={viewerRef}
                 url={fileUrl}
@@ -928,7 +907,7 @@ const Session = ({ demo = false }) => {
                 authToken={token}
                 createModel={demo ? DEMO_MODELS[sessionId] : undefined}
                 offline={demo}
-                initialCamera={readSavedCamera(currentSession?.cameraState)}
+                initialCamera={readSavedCamera(currentSession.cameraState)}
                 annotations={annotations}
                 onCameraChange={handleCameraChange}
                 externalCamera={externalCamera}
@@ -939,225 +918,207 @@ const Session = ({ demo = false }) => {
                 onObjectTransform={handleObjectTransform}
                 onObjectTransforming={handleObjectTransforming}
                 canEditScene={canEditScene}
-                editLockReason={editLockReason}
-                canDraw={isLive}
-                isOwner={isOwner}
                 modelTransform={modelTransform}
                 modelMaterial={modelMaterial}
                 savedDrawings={savedDrawings}
                 lighting={lighting}
-                measurementMode={measurementMode}
-                onMeasurementModeChange={setMeasurementMode}
                 transformMode={transformMode}
+                measurementMode={measurementMode}
+                measurePoints={measurePoints}
+                onMeasurePoint={(point) => setMeasurePoints((prev) => [...prev, point])}
+                isDrawing={isDrawing}
+                drawColor={drawColor}
                 annotationMode={annotationMode}
                 onAnnotationPoint={handleAnnotationPoint}
                 onModelLoaded={setModelInfo}
                 layers={layers}
               />
+            )}
 
-              {/* Shape Creator */}
-              <div className="absolute top-4 left-4 z-10">
-                <ShapeCreator onCreateShape={handleCreateShape} disabled={!canEditScene} disabledReason={editLockReason} />
-              </div>
-            </>
-          )}
-          
-          {annotationMode && (
-            <div className="absolute top-16 left-1/2 transform -translate-x-1/2 w-max max-w-[calc(100%-2rem)] sm:max-w-md bg-gradient-to-r from-yellow-500 to-orange-500 text-white p-4 rounded-xl z-20 shadow-2xl border border-yellow-400/30 backdrop-blur-sm">
-              <div className="flex items-start space-x-3">
-                <div className="p-2 bg-white/20 rounded-lg">
-                  <Tag className="w-5 h-5" />
-                </div>
-                <div>
-                  <p className="font-bold text-lg">Annotation Mode Active</p>
-                  <p className="text-sm text-white/90 mt-1">Click on the 3D model to place an annotation marker</p>
-                </div>
-              </div>
-            </div>
-          )}
+            {!demo && (
+              <button
+                onClick={handleToggleShareView}
+                aria-pressed={shareView}
+                title={shareView
+                  ? 'Shared view is on: the model turns for everyone together. Click to look around on your own.'
+                  : 'Shared view is off. Click to move together with the others.'}
+                className="absolute right-3 top-3 z-10 flex min-h-[44px] items-center gap-2 rounded-xl bg-white px-3 text-sm font-medium shadow-float hover:bg-field"
+              >
+                {shareView ? <Link2 className="h-4 w-4" /> : <Unlink2 className="h-4 w-4" />}
+                Shared view {shareView ? 'on' : 'off'}
+              </button>
+            )}
 
-          {pendingAnnotationCoords && (
-            <div className="absolute bottom-4 left-4 right-4 z-30 max-w-md bg-dark-surface-primary/95 backdrop-blur-xl p-5 rounded-xl border border-dark-border-default shadow-2xl">
-              <h3 className="text-dark-text-primary font-bold text-lg mb-4">Add Annotation</h3>
-              <input
-                type="text"
-                placeholder="Enter annotation text..."
-                aria-label="Annotation text"
-                autoFocus
-                maxLength={MAX_ANNOTATION_LENGTH}
-                value={annotationText}
-                onKeyDown={(e) => e.key === 'Enter' && handleAddAnnotation()}
-                onChange={(e) => setAnnotationText(e.target.value)}
-                className="w-full px-4 py-3 bg-dark-surface-tertiary text-dark-text-primary placeholder-dark-text-muted rounded-lg mb-4 border border-dark-border-subtle focus:border-cosmic-500 focus:ring-2 focus:ring-cosmic-500/20 focus:outline-none transition-all"
+            {/* The selected shape */}
+            {selectedShape && (
+              <div className="absolute left-3 top-3 z-10 flex max-w-[calc(100%-1.5rem)] items-center rounded-xl bg-white pl-3 text-sm shadow-float md:bottom-3 md:left-1/2 md:top-auto md:-translate-x-1/2">
+                <span className="mr-2 h-4 w-4 shrink-0 rounded-full ring-1 ring-black/15" style={{ backgroundColor: activeMaterial.color }}></span>
+                <span className="truncate font-medium">{selectedShape.name}</span>
+                {canEditScene && (
+                  <button onClick={() => handleDeleteShape(selectedShape.id)} className="btn-icon ml-1 text-danger" title="Delete this shape (Del)" aria-label="Delete this shape">
+                    <Trash2 className="h-4 w-4" />
+                  </button>
+                )}
+                <button onClick={() => setSelectedObject(null)} className="btn-icon text-muted" title="Deselect (Esc)" aria-label="Deselect">
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            )}
+          </div>
+
+          {/* Cards of the tool in use and the open panel: beside the toolbar, or between the model and the
+              tools on phones, which have room for one of them */}
+          <div className="max-h-[45%] shrink-0 overflow-y-auto md:pointer-events-none md:absolute md:left-[52px] md:top-0 md:z-20 md:flex md:max-h-full md:w-[20rem] md:flex-col md:gap-2 md:p-3 md:pb-6 md:pl-6 short:md:left-[94px]">
+            {toolCard && <div className={openPanel ? 'hidden md:block' : ''}>{toolCard()}</div>}
+            {openPanel === 'shapes' && (
+              <ShapeCreator onCreateShape={handleCreateShape} isLocked={!canEditScene} lockReason={editLockReason} onClose={closePanel} />
+            )}
+            {openPanel === 'material' && (
+              <MaterialPanel
+                target={selectedShape ? selectedShape.name : 'Model'}
+                material={activeMaterial}
+                onChange={handleMaterialChange}
+                onReset={handleMaterialReset}
+                isLocked={!canEditScene}
+                lockReason={editLockReason}
+                onClose={closePanel}
               />
-              <div className="flex items-center space-x-3 mb-4">
-                <label className="text-dark-text-secondary text-sm font-medium">Color:</label>
-                <input
-                  type="color"
-                  value={annotationColor}
-                  onChange={(e) => setAnnotationColor(e.target.value)}
-                  className="w-12 h-12 rounded-lg cursor-pointer border-2 border-dark-border-default"
-                />
-                <span className="text-sm font-mono text-dark-text-tertiary">{annotationColor}</span>
-              </div>
-              <div className="flex space-x-3">
-                <button
-                  onClick={handleAddAnnotation}
-                  className="flex-1 px-5 py-3 bg-gradient-to-r from-cosmic-600 to-cosmic-500 text-white rounded-lg hover:from-cosmic-700 hover:to-cosmic-600 transition-all duration-200 font-medium shadow-lg shadow-cosmic-600/30"
-                >
-                  Add Annotation
-                </button>
-                <button
-                  onClick={() => {
-                    setPendingAnnotationCoords(null);
-                    setAnnotationMode(false);
-                  }}
-                  className="px-5 py-3 bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200 font-medium"
-                >
-                  Cancel
-                </button>
-              </div>
-            </div>
-          )}
+            )}
+            {openPanel === 'light' && <LightPanel lighting={lighting} onChange={setLighting} onClose={closePanel} />}
+            {openPanel === 'objects' && (
+              <ObjectsPanel
+                objects={sceneObjects}
+                selectedObject={selectedObject}
+                onSelect={setSelectedObject}
+                onDelete={handleDeleteShape}
+                canEdit={canEditScene}
+                layers={layers}
+                onLayerToggle={handleLayerToggle}
+                onClose={closePanel}
+              />
+            )}
+          </div>
+
+          <SessionToolbar
+            activeTool={activeTool}
+            onToolChange={(tool) => { selectTool(tool); setOpenPanel(null); }}
+            openPanel={openPanel}
+            onPanelChange={setOpenPanel}
+            onResetCamera={handleResetCamera}
+            isLive={isLive}
+          />
         </div>
 
-        {/* Sidebar */}
-        <div className={`${showSidebar ? 'flex' : 'hidden'} absolute inset-y-0 right-0 z-30 lg:static w-72 xl:w-80 shrink-0 bg-dark-surface-primary/95 backdrop-blur-xl border-l border-dark-border-default flex-col shadow-2xl`}>
-          {/* Tabs */}
-          <div role="tablist" className="flex border-b border-dark-border-subtle bg-dark-surface-secondary/50">
-            {SIDEBAR_TABS.map(({ id, label, icon: Icon }) => (
+        {/* Side panel (lies over the 3D view on narrow screens) */}
+        <aside className={`${showSidebar ? 'flex' : 'hidden'} absolute inset-y-0 right-0 z-30 w-full shrink-0 flex-col border-l border-line bg-white sm:w-80 lg:static`}>
+          <div role="tablist" aria-label="Side panel" className="flex justify-between p-2">
+            {SIDEBAR_TABS.map(({ id, label }) => (
               <button
                 key={id}
                 role="tab"
                 aria-selected={sidebarTab === id}
                 onClick={() => setSidebarTab(id)}
-                className={`flex-1 px-1 py-2.5 text-xs font-medium flex flex-col items-center gap-1 transition-all duration-200 relative ${
-                  sidebarTab === id
-                    ? 'bg-dark-surface-tertiary text-dark-text-primary shadow-inner'
-                    : 'text-dark-text-tertiary hover:text-dark-text-primary hover:bg-dark-surface-secondary/30'
+                className={`min-h-[44px] rounded-xl px-2.5 text-sm font-medium transition-colors ${
+                  sidebarTab === id ? 'bg-field text-ink' : 'text-muted hover:text-ink'
                 }`}
               >
-                <Icon className="w-4 h-4" />
                 {label}
-                {sidebarTab === id && <span className="absolute bottom-0 left-0 right-0 h-0.5 bg-cosmic-600"></span>}
               </button>
             ))}
           </div>
 
-          {/* Content */}
           {sidebarTab === 'notes' && (
-            <SessionNotes sessionId={sessionId} isOwner={isOwner} demoNotes={demo ? currentSession?.notes : undefined} />
+            <SessionNotes sessionId={sessionId} isOwner={isOwner} demoNotes={demo ? currentSession.notes : undefined} />
           )}
+
           {sidebarTab === 'people' && (
             <ParticipantsPanel
-              participants={currentSession?.participants}
+              participants={currentSession.participants}
               activeUsers={activeUsers}
               currentUserId={user._id}
             />
           )}
-          {(sidebarTab === 'chat' || sidebarTab === 'annotations') && (
+
+          {sidebarTab === 'annotations' && (
+            <ul className="flex-1 space-y-4 overflow-y-auto p-4">
+              {annotations.length === 0 && (
+                <li className="py-10 text-center text-sm text-muted">
+                  <MapPin className="mx-auto mb-3 h-7 w-7" />
+                  No annotations yet. Pick Annotate and click a spot on the model.
+                </li>
+              )}
+              {annotations.map((annotation) => (
+                <li key={annotation._id} className="flex items-start gap-3">
+                  <span className="mt-1 h-4 w-4 shrink-0 rounded-full ring-1 ring-black/15" style={{ backgroundColor: annotation.color }}></span>
+                  <div className="min-w-0 flex-1 text-sm">
+                    <p className="font-semibold">{annotation.userId?.name || 'Unknown'}</p>
+                    <p className="break-words">{annotation.text}</p>
+                    <p className="mt-0.5 text-xs text-muted">{formatDateTime(annotation.createdAt)}</p>
+                  </div>
+                  {(annotation.userId?._id === user._id || isOwner) && (
+                    <button
+                      onClick={() => handleDeleteAnnotation(annotation._id)}
+                      className="btn-icon -mr-2 -mt-2 text-muted enabled:hover:text-danger"
+                      title="Delete annotation"
+                      aria-label="Delete annotation"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  )}
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {sidebarTab === 'chat' && (
             <>
               <div className="flex-1 overflow-y-auto p-4">
-                {sidebarTab === 'chat' && (
-                  <div className="space-y-3">
-                  {chatMessages.length === 0 ? (
-                    <div className="text-center py-12">
-                      <MessageSquare className="w-12 h-12 text-dark-text-muted mx-auto mb-3 opacity-50" />
-                      <p className="text-dark-text-tertiary text-sm">No messages yet</p>
-                      <p className="text-dark-text-muted text-xs mt-1">Start the conversation</p>
-                    </div>
-                  ) : (
-                    chatMessages.map((msg) => (
-                      <div key={msg.messageId} className="bg-dark-surface-secondary/50 rounded-lg p-3 hover:bg-dark-surface-secondary/70 transition-colors">
-                        <div className="flex items-center justify-between mb-1.5">
-                          <span className="font-semibold text-dark-text-primary text-sm">
-                            {msg.user?.name || 'Unknown'}
-                          </span>
-                          <span className="text-xs text-dark-text-muted">
-                            {new Date(msg.timestamp).toLocaleTimeString()}
-                          </span>
+                {chatMessages.length === 0 ? (
+                  <p className="py-10 text-center text-sm text-muted">
+                    <MessageSquare className="mx-auto mb-3 h-7 w-7" />
+                    No messages yet. Say hello.
+                  </p>
+                ) : (
+                  <ul className="space-y-4">
+                    {chatMessages.map((msg) => (
+                      <li key={msg.messageId} className="flex gap-3">
+                        <Avatar id={msg.user?._id || msg.userId} name={msg.user?.name || 'Unknown'} />
+                        <div className="min-w-0 text-sm">
+                          <p>
+                            <span className="font-semibold">{msg.user?.name || 'Unknown'}</span>
+                            <span className="ml-2 text-xs text-muted">{formatTime(msg.timestamp)}</span>
+                          </p>
+                          <p className="whitespace-pre-wrap break-words">{msg.message}</p>
                         </div>
-                        <p className="text-dark-text-secondary text-sm leading-relaxed whitespace-pre-wrap break-words">{msg.message}</p>
-                      </div>
-                    ))
-                  )}
-                  <div ref={chatEndRef} />
-                  </div>
+                      </li>
+                    ))}
+                  </ul>
                 )}
-
-                {sidebarTab === 'annotations' && (
-                  <div className="space-y-3">
-                    {annotations.length === 0 ? (
-                      <div className="text-center py-12">
-                        <Tag className="w-12 h-12 text-dark-text-muted mx-auto mb-3 opacity-50" />
-                        <p className="text-dark-text-tertiary text-sm">No annotations yet</p>
-                        <p className="text-dark-text-muted text-xs mt-1">Add annotations to the model</p>
-                      </div>
-                    ) : (
-                      annotations.map((annotation) => (
-                        <div key={annotation._id} className="bg-dark-surface-secondary/50 rounded-lg p-3 group relative hover:bg-dark-surface-secondary/70 transition-all border border-dark-border-subtle hover:border-dark-border-default">
-                          <div className="flex items-start space-x-3">
-                            <div
-                              className="w-5 h-5 rounded-full mt-0.5 ring-2 ring-dark-border-default flex-shrink-0"
-                              style={{ backgroundColor: annotation.color }}
-                            ></div>
-                            <div className="flex-1 min-w-0">
-                              <p className="font-semibold text-dark-text-primary text-sm">
-                                {annotation.userId?.name || 'Unknown'}
-                              </p>
-                              <p className="text-dark-text-secondary text-sm mt-1.5 leading-relaxed break-words">{annotation.text}</p>
-                              <p className="text-xs text-dark-text-muted mt-2">
-                                {new Date(annotation.createdAt).toLocaleString()}
-                              </p>
-                            </div>
-                            {(annotation.userId?._id === user._id || isOwner) && (
-                              <button
-                                onClick={() => handleDeleteAnnotation(annotation._id)}
-                                className="lg:opacity-0 lg:group-hover:opacity-100 focus:opacity-100 transition-all p-1.5 hover:bg-red-600/20 hover:text-red-400 rounded-lg flex-shrink-0"
-                                title="Delete annotation"
-                              >
-                                <X className="w-4 h-4" />
-                              </button>
-                            )}
-                          </div>
-                        </div>
-                      ))
-                    )}
-                  </div>
-                )}
+                <div ref={chatEndRef} />
               </div>
-
-              {/* Chat input */}
-              {sidebarTab === 'chat' && (
-                <div className="p-4 border-t border-dark-border-subtle bg-dark-surface-secondary/30">
-                  <div className="flex space-x-2">
-                    <input
-                      type="text"
-                      placeholder={isLive ? 'Type a message...' : 'Waiting for connection...'}
-                      aria-label="Message"
-                      maxLength={MAX_CHAT_LENGTH}
-                      disabled={!isLive}
-                      value={chatInput}
-                      onChange={(e) => setChatInput(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && handleSendChat()}
-                      className="flex-1 min-w-0 px-4 py-3 bg-dark-surface-tertiary text-dark-text-primary placeholder-dark-text-muted rounded-lg border border-dark-border-subtle focus:border-cosmic-500 focus:ring-2 focus:ring-cosmic-500/20 focus:outline-none transition-all"
-                    />
-                    <button
-                      onClick={handleSendChat}
-                      disabled={!isLive || !chatInput.trim()}
-                      aria-label="Send Message"
-                      className="disabled:opacity-50 disabled:cursor-not-allowed shrink-0 px-4 py-3 bg-gradient-to-r from-cosmic-600 to-cosmic-500 text-white rounded-lg hover:from-cosmic-700 hover:to-cosmic-600 transition-all duration-200 shadow-lg shadow-cosmic-600/20"
-                      title="Send Message"
-                    >
-                      <Send className="w-5 h-5" />
-                    </button>
-                  </div>
-                </div>
-              )}
+              <form
+                onSubmit={(e) => { e.preventDefault(); handleSendChat(); }}
+                className="m-3 flex items-center rounded-xl bg-field p-1.5 focus-within:ring-1 focus-within:ring-ink"
+              >
+                <input
+                  type="text"
+                  placeholder={isLive ? 'Write a message' : 'Waiting for connection...'}
+                  aria-label="Message"
+                  autoComplete="off"
+                  maxLength={MAX_CHAT_LENGTH}
+                  disabled={!isLive}
+                  value={chatInput}
+                  onChange={(e) => setChatInput(e.target.value)}
+                  className="h-11 min-w-0 flex-1 bg-transparent px-2.5 placeholder-muted focus:outline-none"
+                />
+                <button type="submit" disabled={!isLive || !chatInput.trim()} aria-label="Send message" title="Send message" className="btn btn-primary w-11 px-0">
+                  <Send className="h-5 w-5" />
+                </button>
+              </form>
             </>
           )}
-        </div>
-      </div>
+        </aside>
+      </main>
     </div>
   );
 };

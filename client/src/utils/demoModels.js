@@ -27,7 +27,7 @@ const rod = (from, to, radius, color) => {
 
 const toMesh = (geometry, options = {}) => new THREE.Mesh(
   geometry,
-  new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.1, roughness: 0.4, ...options })
+  new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0, roughness: 0.35, ...options })
 );
 
 const createC60 = () => {
@@ -47,10 +47,10 @@ const createC60 = () => {
   }
 
   const points = [...atoms.values()];
-  const parts = points.map((point) => atom(point, 0.24, '#64748b'));
+  const parts = points.map((point) => atom(point, 0.24, '#ff4a12'));
   points.forEach((from, i) => {
     points.slice(i + 1).forEach((to) => {
-      if (Math.abs(from.distanceTo(to) - 1) < 0.01) parts.push(rod(from, to, 0.08, '#cbd5e1'));
+      if (Math.abs(from.distanceTo(to) - 1) < 0.01) parts.push(rod(from, to, 0.08, '#c3c9d1'));
     });
   });
   return toMesh(mergeGeometries(parts));
@@ -59,7 +59,7 @@ const createC60 = () => {
 const createDna = () => {
   const pairs = 30;
   const rise = 0.34;
-  const baseColors = [['#ef4444', '#3b82f6'], ['#10b981', '#f59e0b'], ['#3b82f6', '#ef4444'], ['#f59e0b', '#10b981']];
+  const baseColors = [['#1f6feb', '#f2b705'], ['#0c9a5f', '#f4f5f7'], ['#f2b705', '#1f6feb'], ['#f4f5f7', '#0c9a5f']];
   const parts = [];
   let previous = null;
 
@@ -72,10 +72,10 @@ const createDna = () => {
     const middle = a.clone().lerp(b, 0.5);
     const [colorA, colorB] = baseColors[(i * 7) % 4];
 
-    parts.push(atom(a, 0.16, '#a78bfa'), atom(b, 0.16, '#22d3ee'));
+    parts.push(atom(a, 0.16, '#ff4a12'), atom(b, 0.16, '#26292e'));
     parts.push(rod(a, middle, 0.06, colorA), rod(middle, b, 0.06, colorB));
     if (previous) {
-      parts.push(rod(previous.a, a, 0.08, '#a78bfa'), rod(previous.b, b, 0.08, '#22d3ee'));
+      parts.push(rod(previous.a, a, 0.08, '#ff4a12'), rod(previous.b, b, 0.08, '#26292e'));
     }
     previous = { a, b };
   }

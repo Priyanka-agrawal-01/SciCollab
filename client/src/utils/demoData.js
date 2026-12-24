@@ -38,14 +38,14 @@ export const demoSessions = [
     summary: '60 atoms and 90 bonds in a football-shaped cage',
     people: [[maya, 'editor'], [arjun, 'viewer']],
     annotations: [
-      [maya, { x: 0, y: 0.552, z: 2.682 }, '#ef4444', 'One of 60 carbon atoms. Each one bonds to three neighbours.'],
-      [arjun, { x: 0, y: -0.552, z: -2.682 }, '#10b981', 'The cage has 12 pentagons and 20 hexagons.']
+      [maya, { x: 0, y: 0.552, z: 2.682 }, '#1f6feb', 'One of 60 carbon atoms. Each one bonds to three neighbours.'],
+      [arjun, { x: 0, y: -0.552, z: -2.682 }, '#08794a', 'The cage has 12 pentagons and 20 hexagons.']
     ],
     chat: [
       [maya, 'I marked one of the atoms. Try the distance tool between two neighbours.'],
       [arjun, 'Nice, all the bonds come out the same length in this model.']
     ],
-    notes: [[maya, 'Things to try:\n- Measure a bond\n- Add a sphere inside the cage\n- Lower the opacity in Materials']]
+    notes: [[maya, 'Things to try:\n- Measure a bond\n- Add a sphere inside the cage\n- Lower the opacity in Material']]
   }),
   createSession({
     id: 'demo-dna',
@@ -53,7 +53,7 @@ export const demoSessions = [
     summary: 'Two strands joined by coloured base pairs',
     people: [[arjun, 'editor']],
     annotations: [
-      [arjun, { x: 1, y: 0, z: 0 }, '#f59e0b', 'The strand makes a full turn about every 10 base pairs.']
+      [arjun, { x: 1, y: 0, z: 0 }, '#1f6feb', 'The strand makes a full turn about every 10 base pairs.']
     ],
     chat: [[arjun, 'Colours show the base pairs: A with T, and G with C.']],
     notes: [[arjun, 'Simplified model: spheres are the backbone, rods are the base pairs.']]
@@ -64,7 +64,7 @@ export const demoSessions = [
     summary: 'Two ripple sources, coloured by height',
     people: [[maya, 'viewer']],
     annotations: [
-      [maya, { x: 0, y: 0.62, z: 0 }, '#ef4444', 'Halfway between the sources, both waves arrive in step.']
+      [maya, { x: 0, y: 0.62, z: 0 }, '#1f6feb', 'Halfway between the sources, both waves arrive in step.']
     ],
     chat: [[maya, 'Look along the middle line: the peaks add up there.']],
     notes: []

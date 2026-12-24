@@ -1,65 +1,61 @@
 import { Link } from 'react-router-dom';
-import { ArrowLeft, ArrowRight, Layers, MessageSquare, Tag, Users } from 'lucide-react';
-import CosmicBackground from '../components/CosmicBackground';
+import { MapPin, MessageSquare, Users } from 'lucide-react';
+import Logo from '../components/Logo';
 import { demoSessions } from '../utils/demoData';
 
 /**
  * Sample sessions anyone can open without an account
  */
 const DemoDashboard = () => (
-  <div className="min-h-screen cosmic-bg">
-    <CosmicBackground />
-
-    <header className="relative z-10 max-w-7xl mx-auto px-4 py-6 flex items-center justify-between gap-4">
-      <Link to="/" className="flex items-center gap-3">
-        <Layers className="w-8 h-8 text-cosmic-400" />
-        <span className="text-xl font-display font-bold gradient-text-animated">SciCollab</span>
-      </Link>
-      <Link to="/" className="flex items-center gap-2 text-white/80 hover:text-white">
-        <ArrowLeft className="w-4 h-4" />
-        <span>Back</span>
-      </Link>
+  <div className="min-h-dvh">
+    <header className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-6">
+      <Logo />
+      <Link to="/register" className="btn btn-primary">Create account</Link>
     </header>
 
-    <main className="relative z-10 max-w-7xl mx-auto px-4 py-8">
-      <h1 className="text-3xl sm:text-4xl font-display font-bold text-white mb-3">Try the demo</h1>
-      <p className="text-white/80 max-w-2xl mb-8">
+    <main className="mx-auto max-w-6xl px-4 pb-20 pt-8 sm:px-6 sm:pt-12">
+      <h1 className="text-[clamp(38px,5vw,64px)] leading-none">Try the demo</h1>
+      <p className="mb-10 mt-5 max-w-2xl text-lg text-[#3a4047]">
         Open a sample session and use every tool: measure, draw, annotate, add shapes and change materials.
         No account needed. The other people are samples, and nothing you do is saved.
       </p>
 
-      <ul className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+      <ul className="grid gap-5 md:grid-cols-2 lg:grid-cols-3">
         {demoSessions.map((session) => (
           <li key={session._id}>
-            <Link to={`/demo/${session._id}`} className="card h-full flex flex-col group">
-              <h2 className="text-xl font-display font-semibold text-white mb-2">{session.name}</h2>
-              <p className="text-white/70 mb-6">{session.summary}</p>
-              <div className="mt-auto flex items-center justify-between text-sm text-white/70">
-                <span className="flex items-center gap-4">
+            <Link
+              to={`/demo/${session._id}`}
+              className="group flex h-full flex-col overflow-hidden rounded-panel bg-white transition-shadow hover:shadow-float"
+            >
+              <span className="block overflow-hidden bg-gradient-to-b from-field to-[#d3d7dd]">
+                <img
+                  src={`/studio/${session._id}.webp`}
+                  alt=""
+                  width="800"
+                  height="600"
+                  className="aspect-[4/3] w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+                />
+              </span>
+              <span className="flex flex-1 flex-col p-5">
+                <h2 className="text-xl">{session.name}</h2>
+                <span className="mb-5 mt-1 text-sm text-muted">{session.summary}</span>
+                <span className="mt-auto flex items-center gap-4 text-sm text-muted">
                   <span className="flex items-center gap-1.5" title="People">
-                    <Users className="w-4 h-4 text-cosmic-400" />{session.participants.length}
+                    <Users className="h-4 w-4" />{session.participants.length}
                   </span>
                   <span className="flex items-center gap-1.5" title="Annotations">
-                    <Tag className="w-4 h-4 text-cosmic-400" />{session.annotations.length}
+                    <MapPin className="h-4 w-4" />{session.annotations.length}
                   </span>
                   <span className="flex items-center gap-1.5" title="Messages">
-                    <MessageSquare className="w-4 h-4 text-cosmic-400" />{session.chat.length}
+                    <MessageSquare className="h-4 w-4" />{session.chat.length}
                   </span>
+                  <span className="ml-auto font-medium text-ink">Open</span>
                 </span>
-                <span className="flex items-center gap-1.5 font-medium text-white">
-                  Open
-                  <ArrowRight className="w-4 h-4 group-hover:translate-x-1 transition-transform" />
-                </span>
-              </div>
+              </span>
             </Link>
           </li>
         ))}
       </ul>
-
-      <div className="mt-10 flex flex-col sm:flex-row sm:items-center gap-4">
-        <Link to="/register" className="btn btn-primary self-start">Create a free account</Link>
-        <p className="text-white/70">to upload your own models and work with other people live.</p>
-      </div>
     </main>
   </div>
 );

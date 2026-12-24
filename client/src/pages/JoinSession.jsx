@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
-import { AlertCircle, Loader2 } from 'lucide-react';
 import toast from 'react-hot-toast';
-import CosmicBackground from '../components/CosmicBackground';
+import Logo from '../components/Logo';
+import PageLoader from '../components/PageLoader';
 import { getErrorMessage, sessionAPI } from '../utils/api';
 
 const JoinSession = () => {
@@ -33,28 +33,19 @@ const JoinSession = () => {
     navigate(0);
   };
 
+  if (!errorMessage) return <PageLoader label="Joining the session..." />;
+
   return (
-    <div className="min-h-screen cosmic-bg flex items-center justify-center p-4">
-      <CosmicBackground />
-      <div className="max-w-md w-full glass-card p-8 text-center relative z-10">
-        {errorMessage ? (
-          <>
-            <AlertCircle className="w-14 h-14 text-red-400 mx-auto mb-4" />
-            <h1 className="text-2xl font-display font-bold text-white mb-2">Unable to join</h1>
-            <p className="text-white/70 mb-6">{errorMessage}</p>
-            <div className="flex flex-col sm:flex-row gap-3 justify-center">
-              <button onClick={retry} className="btn btn-secondary">Try again</button>
-              <Link to="/dashboard" className="btn btn-primary">Go to dashboard</Link>
-            </div>
-          </>
-        ) : (
-          <>
-            <Loader2 className="w-14 h-14 text-cosmic-400 mx-auto mb-4 animate-spin" />
-            <h1 className="text-2xl font-display font-bold text-white mb-2">Joining session...</h1>
-            <p className="text-white/70">Please wait while we check your invitation</p>
-          </>
-        )}
-      </div>
+    <div className="flex min-h-dvh flex-col items-center justify-center gap-6 p-5">
+      <Logo />
+      <main className="panel w-full max-w-md text-center">
+        <h1 className="mb-2 text-2xl">Unable to join</h1>
+        <p className="mb-6 text-muted">{errorMessage}</p>
+        <div className="flex flex-wrap justify-center gap-3">
+          <Link to="/dashboard" className="btn btn-primary">Go to dashboard</Link>
+          <button onClick={retry} className="btn btn-secondary">Try again</button>
+        </div>
+      </main>
     </div>
   );
 };

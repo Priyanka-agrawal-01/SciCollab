@@ -18,13 +18,13 @@ class ErrorBoundary extends Component {
     if (!this.state.hasError) return this.props.children;
 
     return (
-      <div className="min-h-screen bg-dark-bg-primary flex items-center justify-center p-6">
-        <div className="max-w-md text-center">
-          <h1 className="text-2xl font-bold text-white mb-2">Something went wrong</h1>
-          <p className="text-white/70 mb-6">
+      <div className="flex min-h-dvh items-center justify-center p-5">
+        <div className="panel max-w-md text-center">
+          <h1 className="mb-2 text-2xl">Something went wrong</h1>
+          <p className="mb-6 text-muted">
             This page ran into a problem. Your saved work is safe. Reloading usually fixes it.
           </p>
-          <div className="flex justify-center gap-3">
+          <div className="flex flex-wrap justify-center gap-3">
             <button onClick={() => window.location.reload()} className="btn btn-primary">Reload</button>
             <a href="/" className="btn btn-secondary">Go to home</a>
           </div>
