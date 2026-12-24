@@ -6,6 +6,7 @@ import Login from './pages/Login';
 import Register from './pages/Register';
 import ErrorBoundary from './components/ErrorBoundary';
 import GuestRoute from './components/GuestRoute';
+import PageLoader from './components/PageLoader';
 import ProtectedRoute from './components/ProtectedRoute';
 import useAuthStore from './store/authStore';
 
@@ -14,12 +15,6 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const Session = lazy(() => import('./pages/Session'));
 const JoinSession = lazy(() => import('./pages/JoinSession'));
 const DemoDashboard = lazy(() => import('./pages/DemoDashboard'));
-
-const PageLoader = () => (
-  <div className="min-h-screen bg-dark-bg-primary flex items-center justify-center" role="status" aria-label="Loading">
-    <div className="w-12 h-12 border-4 border-cosmic-500 border-t-transparent rounded-full animate-spin"></div>
-  </div>
-);
 
 const protect = (page) => <ProtectedRoute>{page}</ProtectedRoute>;
 const guestOnly = (page) => <GuestRoute>{page}</GuestRoute>;
@@ -57,23 +52,12 @@ function App() {
         toastOptions={{
           duration: 3000,
           style: {
-            background: '#363636',
+            background: '#111316',
             color: '#fff',
+            borderRadius: '12px'
           },
-          success: {
-            duration: 3000,
-            iconTheme: {
-              primary: '#10b981',
-              secondary: '#fff',
-            },
-          },
-          error: {
-            duration: 4000,
-            iconTheme: {
-              primary: '#ef4444',
-              secondary: '#fff',
-            },
-          },
+          success: { iconTheme: { primary: '#3fcf8e', secondary: '#111316' } },
+          error: { duration: 4000, iconTheme: { primary: '#ff6a4d', secondary: '#111316' } }
         }}
       />
     </>

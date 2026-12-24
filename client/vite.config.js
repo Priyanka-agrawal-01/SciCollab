@@ -28,16 +28,18 @@ export default defineConfig({
   },
   build: {
     outDir: 'dist',
-    // The 3D library is large but only loaded with the session page
+    // The 3D library is large but only loaded where something is shown in 3D
     chunkSizeWarningLimit: 1200,
     rollupOptions: {
       output: {
-        // Keep the 3D library in its own file, loaded only with the session page. Code it shares with
-        // the other pages (React, zustand, Vite's page loader) must be kept out of that file.
+        // Two files for 3D: the library itself, also used by the home page, and the viewer parts that only
+        // sessions need. Code shared with the other pages (React, zustand, Vite's page loader) must be
+        // kept out of them.
         manualChunks: (id) => {
           if (id.includes('vite/preload-helper')) return 'react';
           if (/node_modules\/(react|react-dom|scheduler|react-router|react-router-dom|zustand|use-sync-external-store)\//.test(id)) return 'react';
-          if (/node_modules\/(three|three-stdlib|@react-three)\//.test(id)) return 'three';
+          if (/node_modules\/three\//.test(id)) return 'three';
+          if (/node_modules\/(three-stdlib|@react-three)\//.test(id)) return 'viewer';
         }
       }
     }

@@ -2,11 +2,11 @@ import { useRef, useEffect, useState, useMemo, forwardRef, useImperativeHandle, 
 import { Canvas, useThree, useFrame } from '@react-three/fiber';
 import { OrbitControls, PerspectiveCamera, Html, TransformControls, Line } from '@react-three/drei';
 import * as THREE from 'three';
-import { Edit3, Trash2, Minus, ChevronUp, Ruler, X, Move, RotateCw, Maximize2, AlertCircle } from 'lucide-react';
 import Shape3D from './Shape3D.jsx';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { MODEL_ID, REFLECTION_STRENGTH } from '../utils/scene';
 import { loadModel, disposeModel } from '../utils/loadModel';
+import { groupMeasurements } from '../utils/measure';
 import { sendDrawStroke, sendDrawEnd, clearDrawings as clearDrawingsSocket, onSocketEvent, offSocketEvent } from '../utils/socket';
 
 const DEFAULT_LAYERS = { models: true, shapes: true, annotations: true, drawings: true, grid: true };
@@ -14,16 +14,12 @@ const DEFAULT_LAYERS = { models: true, shapes: true, annotations: true, drawings
 // Matches the server's per-stroke limit
 const MAX_STROKE_POINTS = 2000;
 
-const TRANSFORM_LABELS = {
-  translate: { label: 'Move', icon: Move },
-  rotate: { label: 'Rotate', icon: RotateCw },
-  scale: { label: 'Scale', icon: Maximize2 }
-};
-
 // Keep hover labels inside the viewer, below its panels and dialogs
 const LABEL_Z_INDEX = [5, 0];
 
-const SNAPSHOT_BACKGROUND = '#0b1020';
+const SNAPSHOT_BACKGROUND = '#e9ebee';
+
+const MEASURE_COLOR = '#1f6feb';
 
 // Soft light from all sides. Metal only shows what it reflects, so without this it would be black,
 // and metal is the default material of GLB files.
@@ -249,7 +245,7 @@ function AnnotationMarker({ annotation, size = 0.05 }) {
       </mesh>
       {isOpen && annotation.text && (
         <Html zIndexRange={LABEL_Z_INDEX} style={{ pointerEvents: 'none' }}>
-          <div className="ml-3 w-max max-w-[16rem] bg-black/80 text-white px-3 py-2 rounded-lg text-sm break-words">
+          <div className="ml-3 w-max max-w-[16rem] break-words rounded-xl bg-white px-3 py-2 text-sm text-ink shadow-float">
             <p className="font-semibold">{annotation.userId?.name || 'Unknown'}</p>
             <p>{annotation.text}</p>
           </div>
@@ -373,7 +369,7 @@ function CameraController({ onCameraChange, externalCamera, disabled = false, ap
 // Outline box that follows the selected object
 function SelectionBox({ object }) {
   const scene = useThree((state) => state.scene);
-  const helper = useMemo(() => new THREE.BoxHelper(object, 0xa78bfa), [object]);
+  const helper = useMemo(() => new THREE.BoxHelper(object, 0xff4a12), [object]);
 
   useEffect(() => {
     scene.add(helper);
@@ -418,48 +414,21 @@ function SelectionTools({ selectedObject, transformMode, objectsKey, onTransform
   );
 }
 
-// Group clicked points into distance pairs or angle triples and compute their values
-const groupMeasurements = (mode, points) => {
-  const groupSize = mode === 'angle' ? 3 : 2;
-  const groups = [];
-
-  for (let i = 0; i < points.length; i += groupSize) {
-    const vectors = points.slice(i, i + groupSize).map((p) => new THREE.Vector3(...p));
-    const group = { vectors, complete: vectors.length === groupSize, label: null, labelPosition: null };
-
-    if (group.complete && mode === 'distance') {
-      const distance = vectors[0].distanceTo(vectors[1]);
-      group.label = `${distance.toFixed(distance < 10 ? 3 : 2)} units`;
-      group.labelPosition = vectors[0].clone().lerp(vectors[1], 0.5);
-    } else if (group.complete && mode === 'angle') {
-      // Angle at the middle point, between the first and last points
-      const a = vectors[0].clone().sub(vectors[1]);
-      const b = vectors[2].clone().sub(vectors[1]);
-      group.label = `${THREE.MathUtils.radToDeg(a.angleTo(b)).toFixed(1)}°`;
-      group.labelPosition = vectors[1];
-    }
-
-    groups.push(group);
-  }
-
-  return groups;
-};
-
 function Measurements({ groups, markerSize }) {
   return groups.map((group, gi) => (
     <group key={gi}>
       {group.vectors.map((v, i) => (
         <mesh key={i} position={v} renderOrder={999}>
           <sphereGeometry args={[markerSize, 16, 16]} />
-          <meshBasicMaterial color="#facc15" depthTest={false} transparent />
+          <meshBasicMaterial color={MEASURE_COLOR} depthTest={false} transparent />
         </mesh>
       ))}
       {group.vectors.length > 1 && (
-        <Line points={group.vectors} color="#facc15" lineWidth={2} depthTest={false} renderOrder={998} />
+        <Line points={group.vectors} color={MEASURE_COLOR} lineWidth={2} depthTest={false} renderOrder={998} />
       )}
       {group.label && (
         <Html position={group.labelPosition} center zIndexRange={LABEL_Z_INDEX} style={{ pointerEvents: 'none' }}>
-          <div className="px-2 py-1 rounded-md bg-black/80 text-yellow-300 text-xs font-mono whitespace-nowrap border border-yellow-400/40">
+          <div className="whitespace-nowrap rounded-lg bg-ink px-2 py-1 font-mono text-xs text-white">
             {group.label}
           </div>
         </Html>
@@ -541,22 +510,22 @@ const Viewer3D = forwardRef(({
   externalCamera,
   sessionId,
   offline = false,
-  canDraw = true,
   shapes = [],
   selectedObject = null,
   onSelectObject,
   onObjectTransform,
   onObjectTransforming,
   canEditScene = true,
-  editLockReason = '',
-  isOwner = false,
   modelTransform,
   modelMaterial,
   savedDrawings = [],
   lighting,
   transformMode,
   measurementMode,
-  onMeasurementModeChange,
+  measurePoints = [],
+  onMeasurePoint,
+  isDrawing = false,
+  drawColor = '#1f6feb',
   annotationMode = false,
   onAnnotationPoint,
   onModelLoaded,
@@ -568,16 +537,12 @@ const Viewer3D = forwardRef(({
   const modelRef = useRef(null);
   const strokeRef = useRef(null); // stroke being drawn: { id, color, points, lastWorld, sentCount, timer }
   const strokeFrameRef = useRef(null);
-  const [isDrawing, setIsDrawing] = useState(false);
-  const [drawColor, setDrawColor] = useState('#ff0000');
-  const [showDrawControls, setShowDrawControls] = useState(true);
   const [strokes, setStrokes] = useState(savedDrawings); // finished strokes, points in model space
   const [remoteStrokes, setRemoteStrokes] = useState({}); // other people's in-progress strokes by id
   const [myStroke, setMyStroke] = useState(null);
   const [bounds, setBounds] = useState(null);
   const [modelKey, setModelKey] = useState(null);
   const [status, setStatus] = useState({ state: 'loading', progress: 0 }); // of the model download
-  const [measurePoints, setMeasurePoints] = useState([]);
 
   useImperativeHandle(ref, () => ({
     // Frame the model where it is now (it may have been moved since loading)
@@ -586,18 +551,13 @@ const Viewer3D = forwardRef(({
       cameraApiRef.current?.fit(current ?? bounds);
     },
     getCamera: () => cameraApiRef.current?.getCamera() ?? null,
-    snapshot: () => cameraApiRef.current?.snapshot() ?? null
-  }), [bounds]);
-
-  // Stop drawing if it becomes unavailable, e.g. when the connection drops
-  useEffect(() => {
-    if (!canDraw) setIsDrawing(false);
-  }, [canDraw]);
-
-  // Start fresh whenever the measurement tool changes or is turned off
-  useEffect(() => {
-    setMeasurePoints([]);
-  }, [measurementMode]);
+    snapshot: () => cameraApiRef.current?.snapshot() ?? null,
+    // For everyone; the server only lets the owner do this and confirms by sending drawingsCleared
+    clearDrawings: () => {
+      if (offline) setStrokes([]);
+      else clearDrawingsSocket(sessionId);
+    }
+  }), [bounds, offline, sessionId]);
 
   const initialCameraRef = useRef(initialCamera);
 
@@ -624,7 +584,7 @@ const Viewer3D = forwardRef(({
       return;
     }
     if (measurementMode) {
-      setMeasurePoints((prev) => [...prev, e.point.toArray()]);
+      onMeasurePoint?.(e.point.toArray());
       return;
     }
     onSelectObject?.(objectId);
@@ -773,13 +733,6 @@ const Viewer3D = forwardRef(({
     };
   }, [sessionId, offline]);
 
-  // Owner only; the server confirms by sending drawingsCleared to everyone
-  const handleClearDrawings = () => {
-    if (!confirm('Delete all drawings for everyone in this session?')) return;
-    if (offline) setStrokes([]);
-    else clearDrawingsSocket(sessionId);
-  };
-
   const visibleLayers = { ...DEFAULT_LAYERS, ...layers };
   const sceneSize = bounds ? bounds.maxDim : 2;
   const markerSize = sceneSize * 0.012;
@@ -788,22 +741,9 @@ const Viewer3D = forwardRef(({
   const objectsKey = `${modelKey}|${visibleLayers.shapes ? shapes.map((s) => s.id).join(',') : ''}`;
 
   const measurementGroups = measurementMode ? groupMeasurements(measurementMode, measurePoints) : [];
-  const measurementResults = measurementGroups.filter((g) => g.complete);
-  const pointsPerMeasurement = measurementMode === 'angle' ? 3 : 2;
-  const pointsRemaining = pointsPerMeasurement - (measurePoints.length % pointsPerMeasurement);
-  const measurementHint = pointsRemaining === pointsPerMeasurement
-    ? (measurementMode === 'angle'
-        ? 'Click three points on the model: start, corner, end.'
-        : 'Click two points on the model or a shape.')
-    : `Click ${pointsRemaining} more point${pointsRemaining > 1 ? 's' : ''}.`;
-
-  const selectedLabel = selectedObject === MODEL_ID
-    ? 'Model'
-    : shapes.find((s) => s.id === selectedObject)?.name;
   // Viewers can't move the shared model or shapes
-  const transformLocked = !!transformMode && !!selectedLabel && !canEditScene;
+  const transformLocked = !!transformMode && !canEditScene;
   const liveStrokes = [...Object.values(remoteStrokes), ...(myStroke ? [myStroke] : [])];
-  const TransformIcon = transformMode ? TRANSFORM_LABELS[transformMode].icon : null;
 
   return (
     <div className="relative w-full h-full">
@@ -833,7 +773,7 @@ const Viewer3D = forwardRef(({
           />
 
           {visibleLayers.grid && (
-            <gridHelper args={[gridSize, 20, '#6366f1', '#374151']} position={gridPosition} />
+            <gridHelper args={[gridSize, 20, '#b1b7c0', '#cdd2d9']} position={gridPosition} />
           )}
 
           {/* Model */}
@@ -892,8 +832,8 @@ const Viewer3D = forwardRef(({
 
       {status.state === 'loading' && (
         <div className="absolute inset-0 flex items-center justify-center pointer-events-none" role="status">
-          <div className="text-center text-white">
-            <div className="w-14 h-14 border-4 border-white border-t-transparent rounded-full animate-spin mx-auto mb-4"></div>
+          <div className="flex flex-col items-center gap-4 text-muted">
+            <span className="spinner h-9 w-9 text-ink"></span>
             <p>{status.progress > 0 ? `Loading model... ${status.progress}%` : 'Loading model...'}</p>
           </div>
         </div>
@@ -901,10 +841,9 @@ const Viewer3D = forwardRef(({
 
       {status.state === 'error' && (
         <div className="absolute inset-0 flex items-center justify-center p-6 pointer-events-none" role="alert">
-          <div className="max-w-sm text-center p-6 bg-dark-surface-primary/95 rounded-xl border border-dark-border-default shadow-2xl">
-            <AlertCircle className="w-10 h-10 text-red-400 mx-auto mb-3" />
-            <p className="font-semibold text-dark-text-primary mb-1">The model didn&apos;t load</p>
-            <p className="text-sm text-dark-text-secondary">{status.message}</p>
+          <div className="max-w-sm rounded-2xl bg-white p-6 text-center shadow-float">
+            <p className="mb-1 text-lg font-semibold">The model didn&apos;t load</p>
+            <p className="text-sm text-muted">{status.message}</p>
           </div>
         </div>
       )}
@@ -919,144 +858,6 @@ const Viewer3D = forwardRef(({
           onPointerCancel={handleDrawEnd}
         />
       )}
-
-      {/* Transform status */}
-      {transformMode && (
-        <div className="absolute top-4 right-4 z-20 max-w-xs bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl px-3 py-2 flex items-center gap-2">
-          <TransformIcon className="w-4 h-4 text-cosmic-400 shrink-0" />
-          <p className="text-xs text-dark-text-secondary">
-            {transformLocked ? (
-              editLockReason
-            ) : selectedLabel ? (
-              <>
-                <span className="font-semibold text-dark-text-primary">{TRANSFORM_LABELS[transformMode].label}</span>
-                {' '}{selectedLabel}: drag the gizmo. Esc to exit.
-              </>
-            ) : (
-              'Click the model or a shape to transform it.'
-            )}
-          </p>
-        </div>
-      )}
-
-      {/* Measurement panel */}
-      {measurementMode && (
-        <div className="absolute top-4 right-4 z-20 w-64 bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl overflow-hidden">
-          <div className="bg-dark-surface-secondary/80 pl-3 pr-1.5 py-1.5 border-b border-dark-border-subtle flex items-center justify-between">
-            <h3 className="text-xs font-semibold text-dark-text-primary tracking-wide uppercase flex items-center gap-2">
-              <Ruler className="w-3.5 h-3.5" />
-              {measurementMode === 'angle' ? 'Measure Angle' : 'Measure Distance'}
-            </h3>
-            <button
-              onClick={() => onMeasurementModeChange?.(null)}
-              className="p-1 rounded-md text-dark-text-tertiary hover:text-white hover:bg-dark-surface-tertiary transition-colors"
-              title="Exit measurement"
-              aria-label="Exit measurement"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-          <div className="p-3 space-y-3">
-            <p className="text-xs text-dark-text-tertiary">{measurementHint}</p>
-            {measurementResults.length > 0 && (
-              <ul className="space-y-1 max-h-40 overflow-y-auto">
-                {measurementResults.map((result, i) => (
-                  <li key={i} className="flex items-center justify-between text-sm">
-                    <span className="text-dark-text-muted">#{i + 1}</span>
-                    <span className="font-mono text-yellow-300">{result.label}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {measurePoints.length > 0 && (
-              <button
-                onClick={() => setMeasurePoints([])}
-                className="w-full px-3 py-2 text-xs font-medium bg-dark-surface-tertiary text-dark-text-secondary rounded-lg hover:bg-dark-surface-tertiary/80 hover:text-white transition-all duration-200"
-              >
-                Clear measurements
-              </button>
-            )}
-          </div>
-        </div>
-      )}
-
-      {/* Drawing Controls */}
-      <div className="absolute bottom-4 left-1/2 transform -translate-x-1/2 z-20">
-        {showDrawControls ? (
-          <div className="bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl overflow-hidden">
-            <div className="bg-dark-surface-secondary/80 pl-3 pr-1.5 py-1.5 border-b border-dark-border-subtle flex items-center justify-between gap-4">
-              <h3 className="text-xs font-semibold text-dark-text-primary tracking-wide uppercase">Drawing Tools</h3>
-              <button
-                onClick={() => setShowDrawControls(false)}
-                className="p-1 rounded-md text-dark-text-tertiary hover:text-white hover:bg-dark-surface-tertiary transition-colors"
-                title="Minimize"
-                aria-label="Minimize drawing tools"
-              >
-                <Minus className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="p-3 space-y-2">
-              <button
-                onClick={() => setIsDrawing(!isDrawing)}
-                disabled={!canDraw}
-                className={`w-full px-4 py-2.5 disabled:opacity-50 disabled:cursor-not-allowed rounded-lg transition-all duration-200 flex items-center justify-center space-x-2 font-medium ${
-                  isDrawing
-                    ? 'bg-cosmic-600 text-white shadow-lg shadow-cosmic-600/30 ring-2 ring-cosmic-500/50'
-                    : 'bg-dark-surface-tertiary text-dark-text-secondary hover:bg-dark-surface-tertiary/80 hover:text-white'
-                }`}
-                title="Toggle Draw Mode"
-              >
-                <Edit3 className="w-4 h-4" />
-                <span className="text-sm">{isDrawing ? 'Drawing...' : 'Draw'}</span>
-              </button>
-
-              {isDrawing && (
-                <>
-                  <div className="pt-2 border-t border-dark-border-subtle">
-                    <label className="text-xs font-medium text-dark-text-tertiary block mb-2">Pen Color</label>
-                    <div className="flex items-center space-x-2">
-                      <input
-                        type="color"
-                        value={drawColor}
-                        onChange={(e) => setDrawColor(e.target.value)}
-                        className="w-10 h-10 rounded-lg cursor-pointer border-2 border-dark-border-default"
-                        title="Pick color"
-                      />
-                      <span className="text-xs font-mono text-dark-text-secondary">{drawColor}</span>
-                    </div>
-                  </div>
-
-                  {isOwner && (
-                    <button
-                      onClick={handleClearDrawings}
-                      className="w-full px-4 py-2.5 bg-red-600/10 text-red-400 rounded-lg hover:bg-red-600 hover:text-white transition-all duration-200 flex items-center justify-center space-x-2 font-medium"
-                      title="Clear all drawings for everyone"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                      <span className="text-sm">Clear All</span>
-                    </button>
-                  )}
-                </>
-              )}
-            </div>
-          </div>
-        ) : (
-          <button
-            onClick={() => setShowDrawControls(true)}
-            className="px-3 py-2 bg-dark-surface-primary/95 backdrop-blur-xl rounded-xl border border-dark-border-default shadow-2xl flex items-center gap-2 text-dark-text-secondary hover:text-white transition-colors"
-            title="Show drawing tools"
-            aria-label="Show drawing tools"
-          >
-            <Edit3 className="w-4 h-4" />
-            <span className="text-xs font-semibold uppercase tracking-wide">Drawing Tools</span>
-            {isDrawing && (
-              <span className="w-2 h-2 rounded-full animate-pulse" style={{ backgroundColor: drawColor }} title="Drawing is on" />
-            )}
-            <ChevronUp className="w-4 h-4" />
-          </button>
-        )}
-      </div>
     </div>
   );
 });

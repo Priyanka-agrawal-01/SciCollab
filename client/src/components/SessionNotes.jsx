@@ -1,9 +1,10 @@
 import { useState, useEffect } from 'react';
-import { FileText, Plus, Edit2, Trash2, Save, X } from 'lucide-react';
+import { FileText, Pencil, Plus, Trash2 } from 'lucide-react';
 import { getErrorMessage, sessionAPI } from '../utils/api';
 import { demoUser } from '../utils/demoData';
 import useAuthStore from '../store/authStore';
 import toast from 'react-hot-toast';
+import PageLoader from './PageLoader';
 
 const MAX_NOTE_LENGTH = 5000;
 
@@ -33,7 +34,7 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
 
   const handleAddNote = async () => {
     if (!newNote.trim()) {
-      toast.error('Please enter note content');
+      toast.error('Write something first');
       return;
     }
 
@@ -45,7 +46,7 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
       setNotes((prev) => [...prev, note]);
       setNewNote('');
       setShowAddNote(false);
-      toast.success('Note added successfully');
+      toast.success('Note added');
     } catch (error) {
       toast.error(getErrorMessage(error, 'Failed to add note'));
     } finally {
@@ -55,7 +56,7 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
 
   const handleUpdateNote = async (noteId) => {
     if (!editContent.trim()) {
-      toast.error('Note content cannot be empty');
+      toast.error('A note cannot be empty');
       return;
     }
 
@@ -69,7 +70,7 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
       ));
       setEditingNote(null);
       setEditContent('');
-      toast.success('Note updated successfully');
+      toast.success('Note saved');
     } catch (error) {
       toast.error(getErrorMessage(error, 'Failed to update note'));
     } finally {
@@ -78,12 +79,12 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
   };
 
   const handleDeleteNote = async (noteId) => {
-    if (!confirm('Are you sure you want to delete this note?')) return;
+    if (!confirm('Delete this note?')) return;
 
     try {
       if (!isDemo) await sessionAPI.deleteNote(sessionId, noteId);
       setNotes((prev) => prev.filter(note => note._id !== noteId));
-      toast.success('Note deleted successfully');
+      toast.success('Note deleted');
     } catch (error) {
       toast.error(getErrorMessage(error, 'Failed to delete note'));
     }
@@ -109,156 +110,84 @@ const SessionNotes = ({ sessionId, isOwner = false, demoNotes }) => {
     });
   };
 
-  if (isLoading) {
-    return (
-      <div className="p-4">
-        <div className="animate-pulse space-y-3">
-          <div className="h-20 bg-gray-700 rounded"></div>
-          <div className="h-20 bg-gray-700 rounded"></div>
-        </div>
+  if (isLoading) return <PageLoader label="Loading notes..." className="flex-1 text-sm" />;
+
+  // The same form is used for a new note and for editing one
+  const renderForm = ({ value, onChange, onSave, onCancel, label }) => (
+    <div>
+      <textarea
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder="Write your note here"
+        aria-label={label}
+        maxLength={MAX_NOTE_LENGTH}
+        className="input resize-none text-sm"
+        rows={5}
+        autoFocus
+      />
+      <div className="mt-2 flex gap-2">
+        <button onClick={onSave} disabled={isSaving} className="btn btn-primary text-sm">Save</button>
+        <button onClick={onCancel} className="btn btn-secondary text-sm">Cancel</button>
       </div>
-    );
-  }
+    </div>
+  );
 
   return (
-    <div className="flex flex-col flex-1 min-h-0">
-      {/* Header */}
-      <div className="p-4 border-b border-gray-700 flex items-center justify-between">
-        <div className="flex items-center space-x-2">
-          <FileText className="w-5 h-5 text-primary-500" />
-          <h3 className="font-semibold text-white">Session Notes</h3>
-          <span className="text-sm text-gray-400">({notes.length})</span>
-        </div>
-        {!showAddNote && (
-          <button
-            onClick={() => setShowAddNote(true)}
-            className="p-2 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors"
-            title="Add note"
-          >
-            <Plus className="w-4 h-4" />
-          </button>
-        )}
-      </div>
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex-1 space-y-5 overflow-y-auto p-4">
+        {showAddNote
+          ? renderForm({
+              value: newNote,
+              onChange: setNewNote,
+              onSave: handleAddNote,
+              onCancel: () => { setShowAddNote(false); setNewNote(''); },
+              label: 'New note'
+            })
+          : (
+            <button onClick={() => setShowAddNote(true)} className="btn w-full bg-field text-sm hover:bg-line" title="Add note">
+              <Plus className="h-4 w-4" />
+              Add a note
+            </button>
+          )}
 
-      {/* Notes List */}
-      <div className="flex-1 overflow-y-auto p-4 space-y-3">
-        {/* Add Note Form */}
-        {showAddNote && (
-          <div className="bg-gray-800 rounded-lg p-4 border border-primary-500">
-            <textarea
-              value={newNote}
-              onChange={(e) => setNewNote(e.target.value)}
-              placeholder="Write your note here..."
-              aria-label="New note"
-              maxLength={MAX_NOTE_LENGTH}
-              className="w-full bg-gray-700 text-white px-3 py-2 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-primary-500"
-              rows={4}
-              autoFocus
-            />
-            <div className="mt-2 flex justify-end space-x-2">
-              <button
-                onClick={() => {
-                  setShowAddNote(false);
-                  setNewNote('');
-                }}
-                className="px-3 py-1.5 bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition-colors flex items-center space-x-1"
-              >
-                <X className="w-4 h-4" />
-                <span>Cancel</span>
-              </button>
-              <button
-                onClick={handleAddNote}
-                disabled={isSaving}
-                className="disabled:opacity-50 px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors flex items-center space-x-1"
-              >
-                <Save className="w-4 h-4" />
-                <span>Save</span>
-              </button>
-            </div>
-          </div>
+        {notes.length === 0 && !showAddNote && (
+          <p className="py-8 text-center text-sm text-muted">
+            <FileText className="mx-auto mb-3 h-7 w-7" />
+            No notes yet. Notes are shared with everyone in the session.
+          </p>
         )}
 
-        {/* Notes */}
-        {notes.length === 0 && !showAddNote ? (
-          <div className="text-center py-8 text-gray-400">
-            <FileText className="w-12 h-12 mx-auto mb-2 opacity-50" />
-            <p>No notes yet</p>
-            <p className="text-sm">Click + to add your first note</p>
+        {notes.map((note) => (editingNote === note._id ? (
+          <div key={note._id}>
+            {renderForm({
+              value: editContent,
+              onChange: setEditContent,
+              onSave: () => handleUpdateNote(note._id),
+              onCancel: cancelEditing,
+              label: 'Edit note'
+            })}
           </div>
         ) : (
-          notes.map((note) => (
-            <div
-              key={note._id}
-              className="bg-gray-800 rounded-lg p-4 border border-gray-700 hover:border-gray-600 transition-colors"
-            >
-              {editingNote === note._id ? (
-                <>
-                  <textarea
-                    value={editContent}
-                    onChange={(e) => setEditContent(e.target.value)}
-                    aria-label="Edit note"
-                    maxLength={MAX_NOTE_LENGTH}
-                    className="w-full bg-gray-700 text-white px-3 py-2 rounded-lg resize-none focus:outline-none focus:ring-2 focus:ring-primary-500"
-                    rows={4}
-                  />
-                  <div className="mt-2 flex justify-end space-x-2">
-                    <button
-                      onClick={cancelEditing}
-                      className="px-3 py-1.5 bg-gray-700 text-white rounded-lg hover:bg-gray-600 transition-colors flex items-center space-x-1"
-                    >
-                      <X className="w-4 h-4" />
-                      <span>Cancel</span>
-                    </button>
-                    <button
-                      onClick={() => handleUpdateNote(note._id)}
-                      disabled={isSaving}
-                      className="disabled:opacity-50 px-3 py-1.5 bg-primary-600 text-white rounded-lg hover:bg-primary-700 transition-colors flex items-center space-x-1"
-                    >
-                      <Save className="w-4 h-4" />
-                      <span>Save</span>
-                    </button>
-                  </div>
-                </>
-              ) : (
-                <>
-                  <div className="flex items-start justify-between mb-2">
-                    <div className="flex-1">
-                      <p className="text-sm font-semibold text-white">
-                        {note.userId?.name || 'Unknown User'}
-                      </p>
-                      <p className="text-xs text-gray-400">
-                        {formatDate(note.updatedAt || note.createdAt)}
-                      </p>
-                    </div>
-                    <div className="flex space-x-1">
-                      {note.userId?._id === user?._id && (
-                        <button
-                          onClick={() => startEditing(note)}
-                          className="p-1.5 bg-gray-700 text-gray-300 rounded hover:bg-gray-600 hover:text-white transition-colors"
-                          title="Edit note"
-                        >
-                          <Edit2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                      {(note.userId?._id === user?._id || isOwner) && (
-                        <button
-                          onClick={() => handleDeleteNote(note._id)}
-                          className="p-1.5 bg-gray-700 text-red-400 rounded hover:bg-red-600 hover:text-white transition-colors"
-                          title="Delete note"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                  <p className="text-gray-200 whitespace-pre-wrap break-words">
-                    {note.content}
-                  </p>
-                </>
+          <article key={note._id} className="border-t border-line pt-4 text-sm">
+            <div className="mb-1 flex items-start gap-1">
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-semibold">{note.userId?.name || 'Unknown'}</p>
+                <p className="text-xs text-muted">{formatDate(note.updatedAt || note.createdAt)}</p>
+              </div>
+              {note.userId?._id === user?._id && (
+                <button onClick={() => startEditing(note)} className="btn-icon -mt-2 text-muted enabled:hover:text-ink" title="Edit note" aria-label="Edit note">
+                  <Pencil className="h-4 w-4" />
+                </button>
+              )}
+              {(note.userId?._id === user?._id || isOwner) && (
+                <button onClick={() => handleDeleteNote(note._id)} className="btn-icon -mr-2 -mt-2 text-muted enabled:hover:text-danger" title="Delete note" aria-label="Delete note">
+                  <Trash2 className="h-4 w-4" />
+                </button>
               )}
             </div>
-          ))
-        )}
+            <p className="whitespace-pre-wrap break-words">{note.content}</p>
+          </article>
+        )))}
       </div>
     </div>
   );
